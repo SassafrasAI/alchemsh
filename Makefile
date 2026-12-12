@@ -27,10 +27,10 @@ pty-test: build
 
 install: build
 	mkdir -p "$(LIBDIR)/priv" "$(LIBDIR)/bin" "$(BINDIR)"
-	cp alchemsh "$(LIBDIR)/alchemsh"
+	cp priv/alchemsh.escript "$(LIBDIR)/priv/alchemsh.escript"
 	cp priv/alchemsh_exec "$(LIBDIR)/priv/alchemsh_exec"
 	cp bin/alchemsh "$(LIBDIR)/bin/alchemsh"
-	chmod +x "$(LIBDIR)/alchemsh" "$(LIBDIR)/priv/alchemsh_exec" "$(LIBDIR)/bin/alchemsh"
+	chmod +x "$(LIBDIR)/priv/alchemsh.escript" "$(LIBDIR)/priv/alchemsh_exec" "$(LIBDIR)/bin/alchemsh"
 	ln -sf "$(LIBDIR)/bin/alchemsh" "$(BINDIR)/alchemsh"
 
 uninstall:
@@ -38,5 +38,5 @@ uninstall:
 	rm -rf "$(LIBDIR)"
 
 clean:
-	rm -f alchemsh priv/alchemsh_exec
+	rm -f priv/alchemsh.escript priv/alchemsh_exec
 	rm -rf _build

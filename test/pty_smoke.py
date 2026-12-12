@@ -110,7 +110,17 @@ def main():
         read_until(b"> ", timeout=5.0)
         print("[OK] lazy streaming pipe in PTY")
 
-        # 7. Native multi-stage C pipeline + heredoc in PTY
+        # 7. Control keys (Ctrl-L clear, Ctrl-A/Ctrl-K/Ctrl-W, CSI-u Ctrl-L)
+        send(b"hello world")
+        time.sleep(0.1)
+        send(b"\x0c")  # Ctrl-L
+        read_until(b"\x1b[2J\x1b[H", timeout=5.0)
+        send(b"\x01\x0b")  # Ctrl-A then Ctrl-K (clears line)
+        send(b"\x1b[108;5u")  # CSI-u Ctrl-L
+        read_until(b"\x1b[2J\x1b[H", timeout=5.0)
+        print("[OK] Ctrl-L, Ctrl-A/K, and CSI-u control keys")
+
+        # 8. Native multi-stage C pipeline + heredoc in PTY
         send(b"echo alpha beta gamma | tr a-z A-Z | wc -w\r")
         read_until(b"3", timeout=5.0)
         read_until(b"> ", timeout=5.0)

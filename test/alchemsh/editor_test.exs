@@ -56,6 +56,13 @@ defmodule Alchemsh.EditorTest do
     assert {[:word_left, :word_right], ""} = Keys.decode_all("\e[1;5D\e[1;5C")
     assert {[:word_left, :word_right, :kill_word_forward], ""} = Keys.decode_all("\eb\ef\ed")
     assert {[{:insert, "hello"}], ""} = Keys.decode_all("hello")
+
+    # Kitty CSI-u and xterm modifyOtherKeys sequences
+    assert {[:clear, :home, :search, :kill_word], ""} =
+             Keys.decode_all("\e[108;5u\e[97;5u\e[114;5u\e[119;5u")
+
+    assert {[:clear, :word_left, :word_right, :newline], ""} =
+             Keys.decode_all("\e[27;5;108~\e[98;3u\e[102;3u\e[13;2u")
   end
 
   test "decodes multi-byte UTF-8 even when split across reads" do

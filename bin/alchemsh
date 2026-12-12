@@ -8,7 +8,7 @@ self=$(readlink -f "$0" 2>/dev/null || echo "$0")
 root=$(CDPATH= cd -- "$(dirname "$self")/.." && pwd)
 helper=$root/priv/alchemsh_exec
 cache=${HOME:-/tmp}/.cache/alchemsh/alchemsh_exec
-escript=$root/alchemsh
+escript=$root/priv/alchemsh.escript
 src=$root/c_src/alchemsh_exec.c
 
 if [ ! -x "$helper" ] && { [ ! -x "$cache" ] || [ "$src" -nt "$cache" ]; } && [ -f "$src" ] && command -v gcc >/dev/null 2>&1; then
@@ -25,7 +25,7 @@ else
 fi
 
 if [ ! -x "$escript" ]; then
-  echo "alchemsh: build it first with: mix escript.build" >&2
+  echo "alchemsh: build it first with: make build (or mix escript.build)" >&2
   exit 1
 fi
 

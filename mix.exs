@@ -8,7 +8,7 @@ defmodule Alchemsh.MixProject do
       elixir: "~> 1.15",
       start_permanent: Mix.env() == :prod,
       deps: [],
-      escript: [main_module: Alchemsh.CLI, name: "alchemsh"],
+      escript: [main_module: Alchemsh.CLI, name: "alchemsh", path: "priv/alchemsh.escript"],
       description: "An Elixir-powered Unix shell"
     ]
   end

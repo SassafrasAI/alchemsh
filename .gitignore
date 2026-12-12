@@ -1,7 +1,7 @@
 /_build/
 /deps/
 /priv/alchemsh_exec
-/alchemsh
+/priv/alchemsh.escript
 erl_crash.dump
 /tmp/
 *.ez

@@ -143,8 +143,91 @@ defmodule Alchemsh.Keys do
   defp map_csi("5D"), do: :word_left
   defp map_csi("3;5~"), do: :kill_word_forward
   defp map_csi("13;2u"), do: :newline
+  defp map_csi("13;3u"), do: :newline
   defp map_csi("200~"), do: :paste_start
   defp map_csi("201~"), do: :paste_end
   defp map_csi("Z"), do: :shift_tab
-  defp map_csi(_), do: :ignore
+
+  defp map_csi(seq) do
+    cond do
+      # Kitty keyboard protocol / CSI-u: `<codepoint>;<mod>u` or `<codepoint>u`
+      match = Regex.run(~r/^(\d+)(?:;(\d+))?u$/, seq) ->
+        [_, code_s | rest] = match
+        code = String.to_integer(code_s)
+        mod = case rest, do: ([m] -> String.to_integer(m); _ -> 1)
+        map_modified_key(code, mod)
+
+      # xterm modifyOtherKeys: `27;<mod>;<codepoint>~`
+      match = Regex.run(~r/^27;(\d+);(\d+)~$/, seq) ->
+        [_, mod_s, code_s] = match
+        map_modified_key(String.to_integer(code_s), String.to_integer(mod_s))
+
+      true ->
+        :ignore
+    end
+  end
+
+  defp map_modified_key(code, mod) do
+    bits = max(mod - 1, 0)
+    ctrl? = Bitwise.band(bits, 4) != 0
+    alt? = Bitwise.band(bits, 2) != 0
+    shift? = Bitwise.band(bits, 1) != 0
+
+    cond do
+      ctrl? and not alt? ->
+        map_ctrl_code(code)
+
+      alt? and not ctrl? ->
+        map_alt_code(code)
+
+      code == 13 and shift? ->
+        :newline
+
+      code == 13 ->
+        :enter
+
+      code == 27 ->
+        :escape
+
+      code == 9 and shift? ->
+        :shift_tab
+
+      code == 9 ->
+        :tab
+
+      code in [8, 127] ->
+        :backspace
+
+      code >= 32 and code <= 0x10FFFF and not ctrl? and not alt? ->
+        {:insert, <<code::utf8>>}
+
+      true ->
+        :ignore
+    end
+  end
+
+  defp map_ctrl_code(c) when c in [?a, ?A], do: :home
+  defp map_ctrl_code(c) when c in [?b, ?B], do: :left
+  defp map_ctrl_code(c) when c in [?c, ?C], do: :interrupt
+  defp map_ctrl_code(c) when c in [?d, ?D], do: :eof
+  defp map_ctrl_code(c) when c in [?e, ?E], do: :end
+  defp map_ctrl_code(c) when c in [?f, ?F], do: :right
+  defp map_ctrl_code(c) when c in [?g, ?G], do: :cancel
+  defp map_ctrl_code(c) when c in [?h, ?H], do: :backspace
+  defp map_ctrl_code(c) when c in [?k, ?K], do: :kill_end
+  defp map_ctrl_code(c) when c in [?l, ?L], do: :clear
+  defp map_ctrl_code(c) when c in [?n, ?N], do: :down
+  defp map_ctrl_code(c) when c in [?p, ?P], do: :up
+  defp map_ctrl_code(c) when c in [?r, ?R], do: :search
+  defp map_ctrl_code(c) when c in [?t, ?T], do: :transpose
+  defp map_ctrl_code(c) when c in [?u, ?U], do: :kill_start
+  defp map_ctrl_code(c) when c in [?w, ?W], do: :kill_word
+  defp map_ctrl_code(_), do: :ignore
+
+  defp map_alt_code(c) when c in [?b, ?B], do: :word_left
+  defp map_alt_code(c) when c in [?f, ?F], do: :word_right
+  defp map_alt_code(c) when c in [?d, ?D], do: :kill_word_forward
+  defp map_alt_code(c) when c in [8, 127], do: :kill_word
+  defp map_alt_code(13), do: :newline
+  defp map_alt_code(_), do: :ignore
 end
