@@ -1,6 +1,6 @@
 # AGENTS.md - alchemsh Engineering Guide
 
-Quick reference for rules, invariants, module layout, and verification in [alchemsh](file:///var/tank/projects/open_source/alchemsh).
+Quick reference for rules, invariants, module layout, and verification in `alchemsh`.
 
 ## Core Laws & Invariants
 

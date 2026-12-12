@@ -56,6 +56,10 @@ defmodule Alchemsh.EngineTest do
     assert {:elixir, ["hi"], _ctx} = Engine.eval("echo hi | lines", ctx)
     assert {:elixir, "hi\n", _ctx} = Engine.eval("echo hi | input", ctx)
     assert {:elixir, ["hi"], _ctx} = Engine.eval("echo hi | lines |> Enum.take(1)", ctx)
+    assert {:elixir, ["HI!"], _ctx} =
+             Engine.eval("echo hi | lines |> Enum.map(fn s -> up = String.upcase(s); up <> \"!\" end)", ctx)
+    assert {:elixir, "HI", ctx} = Engine.eval("greeting = echo hi |> String.trim() |> String.upcase()", ctx)
+    assert {:elixir, "HI", _ctx} = Engine.eval("greeting", ctx)
   end
 
   test "environment, status, aliases, and redirects", %{ctx: ctx} do

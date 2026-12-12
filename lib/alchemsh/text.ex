@@ -361,29 +361,29 @@ defmodule Alchemsh.Text do
     {%{state | prev: char}, bytes}
   end
 
-  # Inside :code, :cmd, :brace, or :bracket
+  # Inside :code, :cmd, :brace, :bracket, or :paren
   defp advance(%{stack: [mode | _]} = state, _rest, ?\\, bytes)
-       when mode in [:code, :cmd, :brace, :bracket] do
+       when mode in [:code, :cmd, :brace, :bracket, :paren] do
     {%{state | escape: true, prev: ?\\}, bytes}
   end
 
   defp advance(%{stack: [mode | _] = stack} = state, _rest, ?', bytes)
-       when mode in [:code, :cmd, :brace, :bracket] do
+       when mode in [:code, :cmd, :brace, :bracket, :paren] do
     {%{state | stack: [:sq | stack], prev: ?'}, bytes}
   end
 
   defp advance(%{stack: [mode | _] = stack} = state, _rest, ?", bytes)
-       when mode in [:code, :cmd, :brace, :bracket] do
+       when mode in [:code, :cmd, :brace, :bracket, :paren] do
     {%{state | stack: [:dq | stack], prev: ?"}, bytes}
   end
 
   defp advance(%{stack: [mode | _] = stack} = state, <<"$(", _::binary>>, _char, _bytes)
-       when mode in [:code, :cmd, :brace, :bracket] do
+       when mode in [:code, :cmd, :brace, :bracket, :paren] do
     {%{state | stack: [:cmd | stack], prev: ?(}, 2}
   end
 
   defp advance(%{stack: [mode | _] = stack} = state, <<prefix::binary-size(2), _::binary>>, _char, _bytes)
-       when mode in [:code, :cmd, :brace, :bracket] and prefix in ["\#{", "@{", "${"] do
+       when mode in [:code, :cmd, :brace, :bracket, :paren] and prefix in ["\#{", "@{", "${"] do
     {%{state | stack: [:brace | stack], prev: ?{}, 2}
   end
 
@@ -400,6 +400,10 @@ defmodule Alchemsh.Text do
     {%{state | stack: [:cmd | stack], prev: ?(}, bytes}
   end
 
+  defp advance(%{stack: [:paren | tail]} = state, _rest, ?), bytes) do
+    {%{state | stack: tail, prev: ?)}, bytes}
+  end
+
   defp advance(%{stack: [:brace | tail]} = state, _rest, ?}, bytes) do
     {%{state | stack: tail, prev: ?}}, bytes}
   end
@@ -408,13 +412,18 @@ defmodule Alchemsh.Text do
     {%{state | stack: tail, prev: ?]}, bytes}
   end
 
+  defp advance(%{stack: [mode | _] = stack} = state, _rest, ?(, bytes)
+       when mode in [:code, :brace, :bracket, :paren] do
+    {%{state | stack: [:paren | stack], prev: ?(}, bytes}
+  end
+
   defp advance(%{stack: [mode | _] = stack} = state, _rest, ?{, bytes)
-       when mode in [:code, :cmd, :brace, :bracket] do
+       when mode in [:code, :cmd, :brace, :bracket, :paren] do
     {%{state | stack: [:brace | stack], prev: ?{}, bytes}
   end
 
   defp advance(%{stack: [mode | _] = stack} = state, _rest, ?[, bytes)
-       when mode in [:code, :cmd, :brace, :bracket] do
+       when mode in [:code, :cmd, :brace, :bracket, :paren] do
     {%{state | stack: [:bracket | stack], prev: ?[}, bytes}
   end
 

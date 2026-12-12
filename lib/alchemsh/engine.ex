@@ -108,11 +108,24 @@ defmodule Alchemsh.Engine do
       {left, right} ->
         command = String.trim(left)
 
-        if command != "" and not trailing_elixir_pipe_stage?(command, ctx) and
-             Alchemsh.Classifier.classify(command, ctx) == :shell do
-          "Alchemsh.capture(" <> inspect(command) <> ") |> " <> right
-        else
-          line
+        cond do
+          command != "" and not trailing_elixir_pipe_stage?(command, ctx) and
+              Alchemsh.Classifier.classify(command, ctx) == :shell ->
+            "Alchemsh.capture(" <> inspect(command) <> ") |> " <> right
+
+          match = Regex.run(~r/^(\s*[a-z_][\w]*\s*=\s*)(?!=)(.+)$/s, left) ->
+            [_, lhs, rhs] = match
+            rhs_cmd = String.trim(rhs)
+
+            if rhs_cmd != "" and not trailing_elixir_pipe_stage?(rhs_cmd, ctx) and
+                 Alchemsh.Classifier.classify(rhs_cmd, ctx) == :shell do
+              lhs <> "Alchemsh.capture(" <> inspect(rhs_cmd) <> ") |> " <> right
+            else
+              line
+            end
+
+          true ->
+            line
         end
 
       _ ->

@@ -1,37 +1,60 @@
 # alchemsh
 
-An interactive Unix shell powered by Elixir and OTP.
+**An interactive Unix shell powered by Elixir and OTP.**
 
-Write Unix commands, pipelines, and redirects when you want a shell. Write Elixir expressions, pattern matching, lazy streams, concurrent fan-out, and OTP supervisors when you want a programming language. Both share one session: working directory, environment (`$PATH` as a list), variable bindings, aliases, history, and job control.
+`alchemsh` is a daily-driver Unix shell where normal shell commands and the full Elixir programming language share a single session: one working directory, one environment (`$PATH` as a real list), one set of bindings, one history, and full POSIX job control.
 
-`alchemsh` brings the hybrid shell model popularized by [xonsh](https://xon.sh) to the BEAM, with zero Hex dependencies in core and a tiny self-contained C helper (`c_src/alchemsh_exec.c`) for terminal ownership, native multi-stage pipelines, and full POSIX job control.
+- **Never heard of Elixir?** Think of `alchemsh` as a Unix shell where command output does not have to stay trapped as flat, whitespace-fragile text. Instead of wrestling with `awk`, `sed`, `cut`, `xargs -P`, `jq`, and Bash quoting edge cases, you pipe command output straight into real lists, maps, tables, and parallel tasks -- while still running `ls`, `git`, `grep`, `ssh`, and Starship exactly as you expect. See [Elixir for Shell Users](docs/elixir-for-shell-users.md).
+- **Already an Elixir / BEAM developer?** You get real OTP inside your shell: a `DynamicSupervisor` managing background dev services and log ring buffers (`supervise`/`logs`/`services`), lazy `Stream.resource` subprocess pipes with `SIGPIPE` backpressure (`stream`), parallel `Task.async_stream` fan-out (`pmap`), ETS-backed TTL caching and term stashing (`memo`/`stash`), distributed `Node.connect` and `:rpc.multicall` into live production or Nerves nodes (`attach`/`rpc`/`node_info`), binary bitstring pattern matching (`<<...>>` + `hexdump`), hot-reloadable personal modules (`reload`), and cached `Mix.install` / Hex deps (`Alchemsh.deps`).
 
----
-
-## Highlights
-
-- **Hybrid Elixir + Unix Shell:** Seamless dispatch between Unix commands and full Elixir evaluation in one session.
-- **Zero Core Dependencies:** Pure Elixir 1.18+ stdlib + one C helper file. No Hex dependency tree to break on upgrades.
-- **Native Pipelines & Job Control:** Direct `execve` for simple commands and native `pipe()`/`dup2()` multi-stage pipelines with `pipefail`, `Ctrl-Z`, `jobs`, `fg`, `bg`, `disown`, and `Ctrl-C` interrupting both external processes and runaway Elixir code.
-- **Modern Interactive Editor:** Live ANSI syntax highlighting, Starship prompt auto-integration, fish-style history autosuggestions, multi-line editing, bracketed paste, live `SIGWINCH` resize redraw, interactive Tab completion menu, `Ctrl-R` fuzzy history picker, `Alt-C` fuzzy directory jumper, and optional Vi editing mode.
-- **BEAM & OTP Superpowers:** Lazy `Stream` subprocess pipes, OTP-supervised background services (`supervise`/`logs`/`services`) and file watchers (`on_change`), live distributed BEAM node attachment (`attach`/`rpc`/`multicall`/`node_info`), `pmap`/`retry`, ETS-backed `memo`/`stash`, hot-reloadable personal modules (`reload`), and binary/structured parsers (`hexdump`, `jsonl`, `csv`, `kv`, `regex_table`, `table`).
-- **Runtime Hex & Local Path Packages:** Load Hex or local Mix libraries dynamically into scripts, aliases, or interactive sessions via `Alchemsh.deps/2` or `Mix.install/2` with fast on-disk `.beam` caching.
-- **Portable SSH & Multi-Host Automation:** Carry `alchemsh` plus your `init.exs` and plugins to remote servers with `alchemsh ssh <host>`, or run parallel ControlMaster commands with `ssh_run`/`ssh_stream`/`ssh_map`.
-- **Trusted Project Auto-Env:** Built-in `direnv`-style `.env` and `.alchemsh.exs` loader gated by SHA-256 content hashes (`trust`/`untrust`), automatically restoring prior environment variables when you leave a directory.
+Core `alchemsh` has **zero Hex dependencies** (pure Elixir 1.18+ stdlib + one self-contained C helper `c_src/alchemsh_exec.c`) and is licensed under **BSD-3-Clause**.
 
 ---
 
-## Requirements
+## Documentation Map
 
-- Elixir 1.18 or newer (uses stdlib `JSON`)
-- Erlang/OTP 27 or newer
+| Guide | Who it is for |
+| --- | --- |
+| [README.md](README.md) (this file) | Overview, quick start, worked tours, and links |
+| [docs/elixir-for-shell-users.md](docs/elixir-for-shell-users.md) | Bash/Zsh/Fish/Python users who have never used Elixir |
+| [docs/recipes.md](docs/recipes.md) | Deep real-world cookbook: disk triage, JSON/CSV/KV/logs, multi-repo git, fleet SSH, OTP services, live BEAM debugging, binary forensics |
+| [docs/reference.md](docs/reference.md) | Complete reference: CLI flags, classifier rules, grammar, every builtin, every helper signature, Emacs/Vi keybindings, config, and C helper protocol |
+| [AGENTS.md](AGENTS.md) | Contributor & coding-agent architecture invariants and module map |
+
+---
+
+## Why Put Elixir Inside a Unix Shell?
+
+Traditional shells treat everything as byte streams. That is great for `cat a | grep b`, and painful the moment you want to:
+- Parse key-value files, JSON, CSV, or logs without chaining five regexes
+- Filter, group, sort, or join structured records
+- Run a command across 20 repositories or 10 servers in parallel
+- Keep a dev server running with automatic restart and inspectable logs
+- Stop a runaway script with `Ctrl-C` without losing your shell variables
+- Load a real HTTP client or HTML parser without fighting Python virtualenvs
+
+### Side-by-Side Taste
+
+| Task | Traditional Shell | alchemsh |
+| --- | --- | --- |
+| Top 5 largest files | `find . -maxdepth 2 -type f -printf '%s %p\n' \| sort -nr \| head -5` (GNU-only flags, breaks on newlines) | `find . -maxdepth 2 -type f \| lines \|> Enum.map(&%{file: &1, bytes: File.stat!(&1).size}) \|> Enum.sort_by(&(-&1.bytes)) \|> Enum.take(5) \|> table() \|> IO.puts()` |
+| Read `/etc/os-release` fields | `. /etc/os-release && echo "$ID $PRETTY_NAME"` (executes arbitrary shell code!) | `os = cat /etc/os-release \|> kv(); echo "#{os["ID"]} #{os["PRETTY_NAME"]}"` |
+| Branch + dirty check across 15 repos in parallel | Nested `xargs -P` + subshell quoting | `glob("/var/tank/projects/sassafras/*") \|> pmap(&%{repo: Path.basename(&1), branch: ~o(git -C #{&1} branch --show-current)}) \|> table() \|> IO.puts()` |
+| Stop after 5 matches from an infinite stream | Buffer traps or `SIGPIPE` surprises | `find / -type f \| stream \|> Stream.filter(&String.ends_with?(&1, ".conf")) \|> Enum.take(5)` |
+| Run a dev server with crash restarts + logs | `my_server > /tmp/log 2>&1 &` (dies silently, leaks PID) | `supervise(:api, "mix phx.server")` then `logs(:api, tail: 40) \|> IO.puts()` |
+| Query a live Elixir/Phoenix node | Open a separate `iex --remsh`, copy-paste output | `attach(:"aeon@127.0.0.1", cookie: :secret)` then `nodes() \|> pmap(&node_info/1) \|> table() \|> IO.puts()` |
+
+---
+
+## Quick Start
+
+### Requirements
+- Elixir 1.18+ (for stdlib `JSON`) and Erlang/OTP 27+
 - Unix (Linux or macOS)
-- `gcc` (or `cc`) for building the terminal/job-control helper `priv/alchemsh_exec`
-- Optional: `starship` (auto-detected for prompt rendering)
+- `gcc` (or `cc`) to compile `priv/alchemsh_exec`
+- Optional: `starship` (automatically detected for prompt rendering)
 
----
-
-## Build and Install
+### Build and Run
 
 ```sh
 git clone https://github.com/SassafrasAI/alchemsh.git
@@ -40,339 +63,301 @@ make build
 ./alchemsh
 ```
 
-To install into `~/.local/bin/alchemsh` (override with `PREFIX=/usr/local`):
+Install onto your `PATH` (defaults to `~/.local/bin/alchemsh`; override with `PREFIX=/usr/local`):
 
 ```sh
 make install
 alchemsh
 ```
 
-Note on login shells: keep `/bin/bash` (or `/bin/sh`) as your system POSIX login shell so desktop/session scripts remain unaffected, and launch `alchemsh` interactively or configure your terminal emulator (`foot`, `ghostty`, `kitty`, `alacritty`, etc.) to run `~/.local/bin/alchemsh`.
+> Daily-driver tip: keep `/bin/bash` (or `/bin/sh`) as your OS login shell so desktop/system startup scripts stay standard, and configure your terminal emulator (`foot`, `ghostty`, `kitty`, `alacritty`, `wezterm`) to launch `~/.local/bin/alchemsh`.
 
-### CLI Options
-
-```sh
-alchemsh [options] [script.exs]
-alchemsh ssh [ssh-options] [--no-config] [--bundle out.tar.gz] <host>
-```
-
-| Flag | Purpose |
-| --- | --- |
-| `-c command` | Evaluate a single command or Elixir expression and exit |
-| `-i` | Force interactive REPL even if stdin is not a TTY |
-| `-l`, `--login` | Accept POSIX login-shell invocation |
-| `--no-rc` | Skip loading `~/.config/alchemsh/{lib,init.exs,plugins}` |
-| `-v`, `--version` | Print version and exit |
-| `-h`, `--help` | Show usage help and exit |
-
----
-
-## Language and Dispatch
-
-Every line is classified before execution using parsed AST structure, active Elixir bindings/imports, aliases, builtins, and cached `$PATH` lookups:
-
-```elixir
-# Valid Elixir stays Elixir
-x = 40 + 2
-import Enum, only: [map: 2]
-map([1, 2, 3], &(&1 * 2))
-v()                           # last evaluated Elixir value
-
-# Programs, flags, paths, pipes, and redirects run as shell
-ls --all
-git commit -m "at the end"
-cat /etc/os-release
-echo a; echo b
-echo hello | tr a-z A-Z
-false || echo recovered
-echo hi > out.txt
-```
-
-Key dispatch rules:
-- Bound Elixir variables keep Elixir semantics (`x = 1`, then `x` evaluates to `1`).
-- Explicit calls with parentheses stay Elixir (`length([1, 2])`, `exit(:normal)`).
-- Force a Unix program explicitly with `$[cmd]` or `~x(cmd)`.
-- Bare `true` and `false` are Elixir atoms; `false && echo hi` runs as shell.
-- Bare directory paths (`..`, `lib/alchemsh`, `~/projects`) change directory automatically when `auto_cd` is enabled (disable with `set auto_cd off`).
-
----
-
-## Shell Features
-
-### Pipelines, Redirects, and Heredocs
-Simple commands use direct `execve`; pure external multi-stage pipelines and fd redirects run natively inside `alchemsh_exec` with `pipefail` semantics and a single process group for job control:
+### CLI Modes
 
 ```sh
-# Native multi-stage pipeline and fd redirects
-ps aux | grep beam | wc -l
-cmd > out.txt 2> err.txt
-cmd &> combined.log
-cmd 2>&1 | grep error
-
-# Here-strings
-tr a-z A-Z <<< "hello world"
-
-# Here-documents (unquoted expands $VAR/$(cmd), quoted is literal, <<- strips tabs)
-cat <<EOF
-host: $(hostname)
-home: $HOME
-EOF
-
-cat <<'EOF'
-literal $HOME
-EOF
+alchemsh                                 # interactive REPL (or stdin script if not a TTY)
+alchemsh -c 'cat /etc/os-release |> kv()' # run one expression/command
+alchemsh script.exs                      # execute a script file
+alchemsh -l                              # accept POSIX login-shell flag
+alchemsh --no-rc                         # skip ~/.config/alchemsh/{lib,init.exs,plugins}
+alchemsh ssh user@host                   # bootstrap and run alchemsh on a remote host
+alchemsh --version
 ```
-
-### Expansions
-- **Quoting:** Single quotes are literal; double quotes expand variables and substitutions without word splitting or globbing.
-- **Brace expansion:** `echo {a,b,c}.ex`, `echo {1..5}`, `echo {01..05}`, `echo {a..e}`.
-- **Globs:** `*`, `?`, `[]`, and recursive globstar `**/*.ex` (unmatched globs stay literal).
-- **Parameter expansion:** `$VAR`, `${VAR}`, `$?`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}`, `${#VAR}`.
-- **Tilde:** `~` and `~/...` expand from `$HOME`.
-- **Assignments:** `FOO="hello world"` updates the session environment; `FOO=bar cmd` sets `FOO` only for `cmd`.
-
-### Job Control, Directory Navigation, Abbreviations, and History
-- **Job control:** Trailing `&` backgrounds a command/pipeline; `Ctrl-Z` stops foreground jobs; manage with `jobs`, `fg [%n]`, `bg [%n]`, `disown [%n]`.
-- **Directory stack & frecency:** `cd`, `cd -`, `pushd`, `popd`, `dirs`, and `z <query>` (jumps to your most frecent matching directory from history).
-- **Abbreviations:** `abbr gs git status` expands inline on Space/Enter so history records the full command (`unabbr gs` removes it).
-- **Structured JSONL history (`~/.alchemsh_history.jsonl`):** Records timestamp, `cwd`, command, exit status, and duration.
-  - `history --cwd` (current directory only), `history --failed` (non-zero exits), `history <substring>`.
-  - History designators: `!!`, `!n`, `!-n`, `!$` (last arg), `!*` (all args), `^old^new` (quick substitution).
 
 ---
 
-## Elixir and Shell Interop
+## Elixir in 60 Seconds (If You Have Never Used Elixir)
 
-### Pulling Shell Output into Elixir
+You only need five small ideas to become dangerously productive in `alchemsh`:
 
-| Syntax | Behavior |
-| --- | --- |
-| `$(cmd)` / `` `cmd` `` / `~o(cmd)` | Capture stdout (strips trailing newlines; raises `Alchemsh.Error` on non-zero status unless `raise_on_error: false`) |
-| `$[cmd]` / `~x(cmd)` | Run in foreground and return `nil` |
-| `~p(cmd)` / `Alchemsh.run/1` | Return `%Alchemsh.Result{status, out, argv, streamed}` |
-| `cmd \|> Elixir.fn()` | Capture stdout and pipe into Elixir |
-| `cmd \| lines` | Split stdout into a list of lines |
-| `cmd \| input` | Pass raw stdout binary |
-| `cmd \| stream \|> ...` | Lazy line-by-line `Stream` backed by an isolated Erlang port |
+1. **`|` vs `|>` (the two pipes):**
+   - `|` bridges **Unix -> Elixir**. It feeds stdout into the Elixir stage as `lines` (a list of strings), `input` (the raw string), or `stream` (a lazy line-by-line stream).
+   - `|>` chains **Elixir -> Elixir**. `a |> f(b)` simply means `f(a, b)` -- it passes the value on the left as the first argument to the function on the right.
+2. **Real data structures:**
+   - **Lists:** `["a", "b", "c"]` (what `lines`, `glob(...)`, and `$PATH` give you).
+   - **Maps:** `%{"ID" => "omarchy", "NAME" => "Omarchy"}` or `%{host: "web1", ok: true}` (what `kv()`, `from_json()`, `csv()`, and `regex_table()` give you). Read string keys with `m["ID"]` and atom keys with `m.host`.
+   - **Structs:** Typed maps like `%File.Stat{size: 4695, type: :regular}` or `%Alchemsh.Result{status: 0, out: "hi\n"}`.
+3. **Inline anonymous functions (`fn` and `&`):**
+   - `fn f -> File.stat!(f).size end` is a function taking `f`.
+   - `&File.stat!(&1).size` is the exact same function using `&1` as shorthand for the first argument.
+   - `&File.stat!/1` passes the existing 1-argument function `File.stat!` directly.
+4. **Pattern matching (`=`):**
+   - `=` does not just assign; it unpacks shapes: `%{"ID" => id, "PRETTY_NAME" => name} = os` extracts both fields at once, and `[first | rest] = ls -t | lines` grabs the newest file and the remaining list.
+5. **Splicing Elixir back into Unix commands:**
+   - `#{expr}` inserts one Elixir value into a shell argument: `echo "distro: #{os["ID"]}"`.
+   - `@{expr}` splats an Elixir list into separate shell arguments: `wc -l @{files}`.
 
-Examples:
+Want the full newcomer walkthrough with a Bash-to-alchemsh Rosetta Stone? Read [docs/elixir-for-shell-users.md](docs/elixir-for-shell-users.md).
+
+---
+
+## Worked Tour: What You Can Actually Do
+
+Below are concrete, end-to-end examples showing not just how to call each helper, but **what data you get back and what you can do with it next**.
+
+### 1. Turning Config & Command Output into Live Maps (`kv`, `from_json`, `csv`, `jsonl`, `regex_table`)
+
+Start with `/etc/os-release` (or `git config -l`, HTTP headers, `systemctl show`):
 
 ```elixir
-# File stats over shell output
-ls | lines |> Enum.map(fn f -> s = File.stat!(f); %{name: f, type: s.type, size: s.size} end) |> table() |> IO.puts()
+# Parse KEY=VALUE lines into a real Elixir map
+os = cat /etc/os-release |> kv()
+# => %{"ID" => "omarchy", "NAME" => "Omarchy", "PRETTY_NAME" => "Omarchy ...", ...}
 
-# Lazy streaming over infinite or huge output (closes pipe immediately on take)
+# 1. Print it as a clean aligned table
+os |> Map.to_list() |> table() |> IO.puts()
+
+# 2. Extract fields directly or via pattern matching
+os["ID"]
+%{"ID" => id, "PRETTY_NAME" => pretty} = os
+
+# 3. Filter to just URL keys
+os |> Enum.filter(fn {k, _} -> String.ends_with?(k, "_URL") end) |> Map.new()
+
+# 4. Export to JSON or stash in ETS memory for later commands
+os |> to_json() |> IO.puts()
+stash(:os_info, os)
+
+# 5. Splice fields straight back into Unix commands
+echo "Host #{$(hostname)} runs #{os["PRETTY_NAME"]} (#{os["ID"]})"
+
+# 6. Branch logic in scripts or ~/.config/alchemsh/init.exs
+if os["ID"] == "omarchy", do: abbr("up", "yay -Syu")
+```
+
+The exact same workflow applies to JSON APIs, CSVs, JSONL logs, and arbitrary tabular CLI tools:
+
+```elixir
+# GitHub CLI JSON -> filter -> render ASCII table
+repos = gh repo list --limit 50 --json name,visibility,isArchived |> from_json()
+repos |> Enum.filter(&(&1["visibility"] == "PUBLIC" and not &1["isArchived"])) |> table() |> IO.puts()
+
+# Named regex captures over `ps aux` -> top 5 memory-hungry processes
+ps aux
+|> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)\s+(?<cpu>\S+)\s+(?<mem>\S+)\s+.*?(?<cmd>\S+)$/)
+|> Enum.sort_by(&(-String.to_float(&1["mem"])))
+|> Enum.take(5)
+|> table()
+|> IO.puts()
+
+# RFC-4180 CSV (handles quoted commas, escaped quotes, custom delimiters like "\t")
+rows = cat report.csv |> csv()
+rows |> Enum.group_by(& &1["status"]) |> Enum.map(fn {k, v} -> %{status: k, count: length(v)} end) |> table() |> IO.puts()
+
+# JSONL event logs -> count errors by endpoint
+cat events.jsonl |> jsonl() |> Enum.filter(&(&1["level"] == "error")) |> Enum.frequencies_by(& &1["path"])
+```
+
+### 2. Filesystem Pipelines, Lazy Streams, and Binary Inspection
+
+```elixir
+# File stats over shell output: regular files over 1 KB, largest first
+ls | lines
+|> Enum.map(fn f -> s = File.stat!(f); %{name: f, type: s.type, size: s.size} end)
+|> Enum.filter(&(&1.type == :regular and &1.size > 1000))
+|> Enum.sort_by(&(-&1.size))
+|> table()
+|> IO.puts()
+
+# Lazy streaming over huge or infinite producers:
+# `stream` runs the command in an isolated pull-driven port owner and closes
+# the OS pipe (SIGPIPE) the instant Enum.take/2 finishes -- O(1) memory.
 yes y | stream |> Enum.take(5)
-find . -type f | stream |> Stream.filter(&String.ends_with?(&1, ".ex")) |> Enum.take(10)
+find /var/tank/projects -type f | stream |> Stream.filter(&String.ends_with?(&1, ".ex")) |> Enum.take(10)
 
-# Pipe directly into captures or expressions
-echo hello | String.upcase(input)
-echo hello | &String.trim/1 | &String.upcase/1
+# Canonical hex + ASCII dump AND native Elixir binary bitstring pattern matching
+File.read!("priv/alchemsh_exec") |> hexdump(limit: 128) |> IO.puts()
+
+# Check ELF magic header directly via bitstring matching
+<<0x7F, "ELF", bits, endian, _::binary>> = File.read!("priv/alchemsh_exec")
+%{arch_bits: if(bits == 2, do: 64, else: 32), endian: if(endian == 1, do: :little, else: :big)}
 ```
 
-### Pushing Elixir Values into Shell Commands
+### 3. Parallel Fan-Out, Retries, ETS Caching, and Term Stashing
+
+Because `alchemsh` runs on the BEAM, spawning dozens of concurrent workers is trivial and cheap:
 
 ```elixir
-# #{expr} interpolates a single value; @{expr} splats a list into separate args
-tag = "v0.2.0"
-echo "release #{tag}"
+# Audit every git repo in a directory in parallel
+glob("/var/tank/projects/sassafras/*")
+|> Enum.filter(&File.dir?(Path.join(&1, ".git")))
+|> pmap(fn dir ->
+  %{
+    repo: Path.basename(dir),
+    branch: ~o(git -C #{dir} branch --show-current),
+    dirty: ~o(git -C #{dir} status --porcelain) |> lines() |> length()
+  }
+end, concurrency: 12)
+|> table()
+|> IO.puts()
 
-files = ["mix.exs", "README.md"]
-wc -l @{files}
+# Retry flaky network/API commands with exponential backoff (250ms, 500ms, 1000ms)
+res = retry(3, [backoff: 250], fn -> ~p(curl -sf https://api.github.com/zen) end)
+
+# Cache expensive CLI/API queries in ETS with a 5-minute TTL
+repos = memo(:gh_repos, [ttl: 300_000], fn -> ~o(gh repo list --limit 100 --json name,url) |> from_json() end)
+
+# Stash arbitrary Elixir terms (maps, structs, lists, binaries) across commands
+stash(:audit, repos)
+fetch(:audit) |> length()
+stashed() |> table() |> IO.puts()
 ```
 
-### Environment as Elixir Data
-`$PATH` (and any `*PATH` variable) is exposed as an Elixir list:
+### 4. OTP-Supervised Services and File Watchers
+
+Stop losing background dev servers behind fragile `&` PIDs. `alchemsh` embeds a lazy OTP `DynamicSupervisor` and `Registry` for long-lived shell processes:
 
 ```elixir
-Enum.take($PATH, 5)
-$PATH = ["/opt/mybin" | $PATH]
-$APP_ENV = "dev"
-echo $APP_ENV
-```
+# Start supervised services with automatic crash restart and ring-buffered logs
+supervise(:api, "mix phx.server", restart: :on_failure, backoff_ms: 500)
+supervise(:tunnel, "ssh -N -L 5432:127.0.0.1:5432 prod", restart: :always, backoff_ms: 2_000)
 
-### Function Aliases
-
-```elixir
-Alchemsh.alias("shout", fn %{args: args, stdin: _stdin} ->
-  args |> Enum.join(" ") |> String.upcase() |> Kernel.<>("\n")
-end)
-```
-
----
-
-## Interactive Editor, Prompt, and Completion
-
-### Starship Prompt Support
-When `starship` is on `PATH` and stdout is a TTY, `alchemsh` automatically renders your `~/.config/starship.toml` prompt (passing `--status`, `--cmd-duration`, `--jobs`, `--terminal-width`, `--path`, `--logical-path`, `--keymap`, and `--continuation`).
-
-Control it with:
-- `set starship on|off|auto`
-- `Alchemsh.config(starship: false)`
-- `ALCHEMSH_STARSHIP=0`
-
-When Starship is disabled or unavailable, `alchemsh` renders its built-in prompt showing `user@host`, path, async git branch/dirty indicator, active job count, command duration (>= 1s), and non-zero exit code.
-
-### Keybindings
-
-| Key | Action |
-| --- | --- |
-| `Ctrl-A` / `Home`, `Ctrl-E` / `End` | Start / end of line (accepts autosuggestion at end of line) |
-| `Ctrl-Left` / `Alt-B`, `Ctrl-Right` / `Alt-F` | Move backward / forward by word (`Ctrl-Right` accepts one suggestion word) |
-| `Ctrl-W` / `Alt-Backspace`, `Alt-D` | Kill previous / next word |
-| `Ctrl-U`, `Ctrl-K`, `Ctrl-T` | Kill to start / kill to end / transpose characters |
-| `Ctrl-L` | Clear screen and redraw prompt |
-| `Ctrl-C` | Interrupt running command, infinite Elixir eval, or multi-line input |
-| `Ctrl-D` | Delete char or exit on empty line |
-| `Ctrl-R` | Open multi-line fuzzy history picker (`Ctrl-O` toggles current-directory filter, `Tab`/`Right` edits, `Enter` runs) |
-| `Alt-C` | Open fuzzy directory picker over frecent + local subdirectories |
-| `Tab` / `Shift-Tab` | Context-aware completion & interactive highlighted selection menu |
-| `Alt-Enter` / `Shift-Enter` | Insert literal newline for multi-line editing |
-| `Esc` | Cancel search/menu, or enter Vi normal mode when `vi_mode: true` |
-
-Supports standard control bytes, Kitty CSI-u, xterm `modifyOtherKeys`, and bracketed paste.
-
-### Context-Aware Tab Completion
-- Cached `$PATH` commands, builtins, aliases, and abbreviations (including after `|`, `&&`, `||`, `;`, `$(`, `sudo`, `command`)
-- `git` subcommands, local/remote branches, and tags
-- `mix` standard and local tasks
-- `ssh` / `scp` hosts parsed from `~/.ssh/config`
-- `cd` / `pushd` directories only; `z` frecent directories
-- `fg` / `bg` / `disown` job specs; `kill` PIDs from `/proc` and active jobs
-- `$VAR` / `${VAR}` environment variables
-- Automatic `--help` flag completion (cached per binary)
-- Elixir modules, module functions (`String.up<Tab>`), local variables, and bound map/struct keys (`ctx.<Tab>`)
-
----
-
-## BEAM and OTP Superpowers
-
-All helpers below are auto-imported into interactive sessions and scripts (in addition to `IEx.Helpers.h/1` and `IEx.Helpers.i/1`):
-
-### 1. OTP-Supervised Services and File Watchers
-Run long-lived dev servers, tunnels, or daemons under a lazy OTP `DynamicSupervisor` with automatic restarts and ring-buffered logs:
-
-```elixir
-supervise(:web, "mix phx.server", restart: :on_failure, backoff_ms: 500)
+# Inspect status, OS PID, and restart count as a table
 services() |> table() |> IO.puts()
-logs(:web, tail: 50) |> IO.puts()
-restart_service(:web)
-stop_service(:web)
 
-# Lightweight file watcher
+# Read captured stdout+stderr without leaving your shell
+logs(:api, tail: 40) |> IO.puts()
+
+# Restart or stop cleanly (tears down descendant OS processes cleanly)
+restart_service(:api)
+stop_service(:tunnel)
+
+# Lightweight OTP file watchers (zero external tools required)
 on_change(:tests, "lib/**/*.ex", "mix test")
-on_change(:lint, "lib/**/*.ex", fn files -> IO.inspect(files) end, interval_ms: 300)
+on_change(:notify, "config/*.exs", fn changed -> IO.puts("Edited: #{Enum.join(changed, ", ")}") end)
 watchers() |> table() |> IO.puts()
 stop_watcher(:tests)
 ```
 
-### 2. Live Distributed BEAM Attachment and RPC
-Join a distributed Erlang cluster directly from your shell to inspect or query running Elixir nodes:
+### 5. Live Distributed BEAM Attachment (For OTP & Elixir Systems)
+
+Connect your shell directly to any running Phoenix, Elixir, or Nerves node as a real Erlang cluster peer:
 
 ```elixir
-attach(:"aeon@127.0.0.1", cookie: :secret)
+# Automatically starts local distribution (shortnames or longnames inferred from target)
+attach(:"aeon@127.0.0.1", cookie: :my_cookie)
+
+# Inspect memory, process count, schedulers, run queue, and uptime across all connected nodes
 nodes() |> pmap(&node_info/1) |> table() |> IO.puts()
-rpc(:"aeon@127.0.0.1", :erlang, :memory, [])
+
+# Run RPCs or evaluate Elixir code remotely and pipe results into local tools
+{:ok, mem} = rpc(:"aeon@127.0.0.1", :erlang, :memory, [])
+{:ok, top} = remote_eval(:"aeon@127.0.0.1", """
+  Process.list()
+  |> Enum.map(fn p -> {p, Process.info(p, [:memory, :registered_name])} end)
+  |> Enum.sort_by(fn {_, info} -> -(info[:memory] || 0) end)
+  |> Enum.take(5)
+""")
 multicall(:erlang, :system_info, [:process_count]) |> table() |> IO.puts()
-remote_eval(:"aeon@127.0.0.1", "length(Process.list())")
 detach(:"aeon@127.0.0.1")
 ```
 
-### 3. Concurrency, Retries, ETS Memo/Stash, and Hot-Reload
-```elixir
-# Parallel map across repos, files, or tasks
-glob("/var/tank/projects/sassafras/*")
-|> pmap(&%{repo: Path.basename(&1), branch: ~o(git -C #{&1} branch --show-current)})
-|> table()
-|> IO.puts()
+### 6. Runtime Hex Packages, Local Libraries, and Hot-Reloadable Toolkits
 
-# Exponential-backoff retries for flaky network/CLI commands
-retry(3, backoff: 500, fn -> ~p(curl -sf https://example.com) end)
-
-# In-memory ETS TTL caching and structured term stashing
-memo(:repos, ttl: 300_000, fn -> ~o(gh repo list --json name,visibility) |> from_json() end)
-stash(:latest, v())
-fetch(:latest)
-stashed() |> table() |> IO.puts()
-
-# Hot-reload personal Elixir modules in ~/.config/alchemsh/lib/**/*.ex without restarting
-reload()
-```
-
-### 4. Binary and Structured Pipeline Parsers
-All parsers accept either a binary string or `%Alchemsh.Result{}`:
+Load any Hex package or local Mix project into your interactive shell, aliases, `init.exs`, or scripts. Compiled `.beam` paths are cached in `~/.cache/alchemsh/deps/<sha256>/manifest.json` (auto-invalidated when local `path:` files change), so subsequent startups load in milliseconds without booting Mix:
 
 ```elixir
-File.read!("priv/alchemsh_exec") |> hexdump(limit: 128) |> IO.puts()
-cat /etc/os-release |> kv()
-cat data.csv |> csv() |> table() |> IO.puts()
-cat events.jsonl |> jsonl()
-ps aux |> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)\s+(?<cpu>\S+)/) |> Enum.take(5) |> table() |> IO.puts()
-gh repo list --limit 5 --json name,visibility |> from_json() |> table() |> IO.puts()
-```
-
----
-
-## Hex and Local Path Packages
-
-Load Hex packages or local Mix projects into your shell, aliases, or scripts with `Alchemsh.deps/2` (cached in `~/.cache/alchemsh/deps/` so subsequent shell startups load precompiled `.beam` paths directly without booting Mix):
-
-```elixir
-# In ~/.config/alchemsh/init.exs or a standalone script
+# Load Hex and/or local path libraries right into your live shell
 Alchemsh.deps([
   {:req, "~> 0.5"},
-  {:my_local_lib, path: "/path/to/my_local_lib"}
+  {:entityfingerprint, path: "/var/tank/projects/open_source/entityfingerprint"}
 ])
 
-Alchemsh.loaded_deps()
+# Use them immediately or wrap them as shell command aliases
+Alchemsh.alias("norm", fn %{args: args} ->
+  args |> Enum.join(" ") |> EntityFingerprint.normalize() |> Kernel.<>("\n")
+end)
 ```
 
-Standard `Mix.install/2` also works directly in scripts and interactive sessions.
+Standard `Mix.install/2` also works directly inside scripts and interactive prompts.
 
----
+For personal helper modules, drop `.ex` files into `~/.config/alchemsh/lib/` -- they compile automatically on shell startup and hot-swap live when you run `reload()` (keeping all bindings, stashes, history, and running services intact).
 
-## Portable SSH and Multi-Host Automation
+### 7. Portable SSH and Multi-Host Fleet Ops
 
-### Carry alchemsh to Remote Hosts
+Bring `alchemsh` -- along with your `init.exs` and `plugins/` -- to remote machines:
+
 ```sh
-# Uploads alchemsh + your init.exs/plugins to ~/.cache/alchemsh/<tag>/ on the remote host
+# Checks remote ~/.cache/alchemsh/<tag>/; uploads & compiles helper only if not cached
 alchemsh ssh user@host
 alchemsh ssh -p 2222 --no-config user@host
 
-# Build a portable tar.gz bundle for offline hosts
+# Or create a standalone portable bundle for airgapped/offline hosts
 alchemsh ssh --bundle /tmp/alchemsh-bundle.tar.gz
 ```
 
-### Multi-Host Elixir Helpers (ControlMaster Multiplexed)
+And run multiplexed (SSH ControlMaster) commands across fleets directly from Elixir:
+
 ```elixir
+# Single host command or lazy remote log stream
 ssh_run("prod", "uptime")
-ssh_stream("prod", "journalctl -n 50") |> Enum.take(10)
-ssh_map(["web1", "web2", "db1"], "uname -r") |> table() |> IO.puts()
+ssh_stream("prod", "journalctl -f -u myapp") |> Stream.filter(&String.contains?(&1, "ERROR")) |> Enum.take(5)
+
+# Compare /etc/os-release across a fleet in parallel
+ssh_map(["web1", "web2", "db1"], "cat /etc/os-release")
+|> Enum.map(fn %{host: h, out: out} -> m = kv(out); %{host: h, distro: m["ID"], version: m["VERSION_ID"]} end)
+|> table()
+|> IO.puts()
 ```
 
----
+### 8. Trusted Project Auto-Env (`direnv` Built In)
 
-## Trusted Project Auto-Env
-
-When you start `alchemsh` or `cd` into a directory containing `.env` or `.alchemsh.exs`, `alchemsh` never executes untrusted files automatically. Instead it prints a one-line notice:
+`alchemsh` detects `.env` and `.alchemsh.exs` on startup and `cd`, **without ever executing untrusted files**:
 
 ```sh
-trust           # approve current directory (records SHA-256 of .env / .alchemsh.exs)
-trust --list    # list trusted directories
-untrust         # revoke trust and restore prior environment
+cd /var/tank/projects/my_app
+# stderr: alchemsh: untrusted env in /var/tank/projects/my_app (run 'trust' to allow)
+
+trust            # records canonical path + SHA-256 hashes in ~/.config/alchemsh/trusted_dirs.json and loads immediately
+trust --list     # list all trusted directories
+untrust          # revoke trust and restore prior env/aliases
 ```
 
-(`allow` and `deny` are aliases for `trust` and `untrust`.) When you `cd` out of a trusted project, all environment variables and aliases introduced by that project are automatically restored or unset. If a trusted `.env` or `.alchemsh.exs` file is modified, its SHA-256 check invalidates until you run `trust` again.
+Leaving the directory automatically unsets/restores all env vars and aliases added by that project so credentials never leak across repositories. Modifying a trusted `.env` or `.alchemsh.exs` invalidates its SHA-256 hash until you explicitly re-run `trust`.
 
 ---
 
-## Configuration and Plugins
+## Interactive Shell Polish
 
-Startup files (honoring `$XDG_CONFIG_HOME`, skipped with `--no-rc`):
+- **Starship prompt support:** Automatically integrates with `starship` on `PATH` using raw ANSI (`STARSHIP_SHELL=ion`), accurate ANSI-stripped cursor math, and full context flags (`--status`, `--cmd-duration`, `--jobs`, `--terminal-width`, `--path`, `--keymap`, `--continuation`). Toggle anytime with `set starship on|off|auto`, `Alchemsh.config(starship: false)`, or `ALCHEMSH_STARSHIP=0`.
+- **Live syntax highlighting:** Valid shell commands (green), unknown commands (red), flags/splices (cyan), strings (yellow), pipes/redirects/Elixir keywords (magenta), and Elixir modules (blue).
+- **Fish-style autosuggestions:** Faint inline history suffix (`Right`/`End` accepts full line, `Ctrl-Right`/`Alt-F` accepts one word).
+- **Fuzzy pickers:** `Ctrl-R` opens an 8-row fuzzy history picker (`Ctrl-O` toggles current-directory filter, `Tab`/`Right` loads for editing, `Enter` executes); `Alt-C` opens a fuzzy directory jumper over frecent + local subdirectories.
+- **Interactive Tab completion menu:** Press `Tab` to complete and open an inline highlighted menu across `$PATH`, `git` subcommands/branches/tags, `mix` tasks, `ssh` hosts, `cd` dirs, `kill` PIDs, `$VAR`, cached `--help` flags, Elixir modules/functions (`String.up<Tab>`), and bound map/struct keys (`os.<Tab>`).
+- **Optional Vi editing mode:** `set vi_mode on` or `Alchemsh.config(vi_mode: true)` enables `[N]` normal mode (`h/j/k/l`, `w/b`, `0/$`, `i/a/I/A`, `x`, `D`, `C`, `dd`, `dw`, `cw`, `cc`) with 40ms bare-`Esc` detection.
+- **Interruptible everything:** `Ctrl-C` kills foreground Unix pipelines via process groups AND kills runaway Elixir expressions (`Stream.cycle([1]) |> Enum.count()`) via an isolated worker + `SIGINT` watch while preserving your prior session state.
+- **Full shell staples:** Native C multi-stage `pipe()`/`dup2()` pipelines + fd redirects (`<`, `>`, `>>`, `2>`, `2>>`, `&>`, `&>>`, `2>&1`, `>&2`), heredocs (`<<EOF`, `<<'EOF'`, `<<-EOF`), here-strings (`<<<`), brace expansion (`{a,b}`, `{01..05}`), globstar (`**`), `${VAR:-default}`/`${#VAR}`, `pushd`/`popd`/`dirs`/`z`, inline `abbr`/`unabbr`, and `!!`/`!$`/`!*`/`^old^new` history designators.
 
-1. `~/.config/alchemsh/lib/**/*.ex` - personal Elixir modules compiled on startup and hot-reloadable via `reload()`
+---
+
+## Configuration and Startup
+
+Startup order (honoring `$XDG_CONFIG_HOME`, skipped with `--no-rc`):
+
+1. `~/.config/alchemsh/lib/**/*.ex` -- personal Elixir modules compiled on startup and hot-reloadable via `reload()`
 2. `~/.config/alchemsh/init.exs` (falling back to `~/.alchemsh.exs`)
 3. `~/.config/alchemsh/plugins/*.exs` (loaded in sorted order)
+4. Trusted project `.env` / `.alchemsh.exs` in the initial directory (if previously approved via `trust`)
 
 Example `~/.config/alchemsh/init.exs`:
 
@@ -395,23 +380,7 @@ Alchemsh.on_chdir(fn ctx, _old -> ctx end)
 
 ---
 
-## Builtins Reference
-
-| Builtin | Description |
-| --- | --- |
-| `cd`, `pwd`, `pushd`, `popd`, `dirs`, `z` | Directory navigation, stack, and frecency jump |
-| `export`, `unset` | Manage session and OS environment variables |
-| `alias`, `unalias`, `abbr`, `unabbr` | Command/function aliases and inline abbreviations |
-| `trust` (`allow`), `untrust` (`deny`) | Approve or revoke project-local `.env` / `.alchemsh.exs` |
-| `jobs`, `fg`, `bg`, `disown` | Terminal job control |
-| `history` | View/filter structured history (`--cwd`, `--failed`, `<query>`) |
-| `set` | Toggle `auto_cd`, `starship`, `vi_mode`, `highlight`, `autosuggest` |
-| `which`, `type`, `command`, `source` | Command lookup, alias bypass, and script sourcing |
-| `help`, `exit`, `quit`, `true`, `false` | Shell help, exit, and boolean builtins |
-
----
-
-## Architecture
+## Architecture Overview
 
 ```
 ./alchemsh -> bin/alchemsh
@@ -427,17 +396,19 @@ Alchemsh.on_chdir(fn ctx, _old -> ctx end)
           |-- Services (DynamicSupervisor) / Cluster / Store (ETS) / Deps / SSH / AutoEnv / Parsers
 ```
 
-Erlang ports call `setsid()` and cannot own `/dev/tty`. Running `priv/alchemsh_exec` as the parent session process solves this cleanly: it stays in the terminal's foreground process group, handles termios/`SIGWINCH`/chunked raw reads/SIGINT watching without forking, launches commands and native multi-stage pipelines as direct children in their own process groups, and hands the terminal back cleanly on exit or `Ctrl-Z`.
+Because Erlang ports call `setsid()`, a port spawned by the BEAM cannot own `/dev/tty`. Launching `priv/alchemsh_exec` as the parent session process solves this cleanly: it retains foreground terminal ownership, handles termios/`SIGWINCH`/4KB chunked raw reads/`SIGINT` watching inline in its `poll()` loop with zero forks, launches commands and native multi-stage pipelines as direct children in their own process groups, and restores `/dev/tty` cleanly on exit or `Ctrl-Z`.
+
+For the full C protocol specification, every builtin/helper signature, and all keybindings, see [docs/reference.md](docs/reference.md).
 
 ---
 
 ## Testing and Contributing
 
-See [AGENTS.md](AGENTS.md) for engineering invariants and module layout.
+See [AGENTS.md](AGENTS.md) for engineering laws and module layout.
 
 ```sh
-make build      # compile priv/alchemsh_exec + prod escript (0 warnings)
-make test       # mix test --warnings-as-errors
+make build      # compile priv/alchemsh_exec + MIX_ENV=prod escript (0 warnings)
+make test       # mix test --warnings-as-errors (96 ExUnit tests)
 make pty-test   # live PTY end-to-end suite (raw keys, CSI-u, paste, SIGWINCH, Ctrl-C/Z, Starship)
 ```
 

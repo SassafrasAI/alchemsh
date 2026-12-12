@@ -71,5 +71,11 @@ defmodule Alchemsh.ParserTest do
     assert length(words) == 2
 
     assert :closed = Text.balance(~s/echo "$(echo "hi")"/)
+
+    assert {:ok, [{:then, "ls | lines |> Enum.map(fn x -> y = x; y && true end)"}]} =
+             Text.split_and_or("ls | lines |> Enum.map(fn x -> y = x; y && true end)")
+
+    assert {:ok, ["ls", "lines |> Enum.filter(&Regex.match?(~r/a|b/, &1))"]} =
+             Text.split_pipes("ls | lines |> Enum.filter(&Regex.match?(~r/a|b/, &1))")
   end
 end
