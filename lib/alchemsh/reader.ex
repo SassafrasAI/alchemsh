@@ -168,7 +168,16 @@ defmodule Alchemsh.Reader do
     apply_actions(rest, source, prompt, state, ctx, pending, view)
   end
 
+  defp apply_actions([{:insert, " "} | rest], source, prompt, state, ctx, pending, %{pasting: false} = view)
+       when is_nil(state.search) do
+    state = maybe_expand_abbrev(state, ctx)
+    state = Editor.handle(state, {:insert, " "})
+    apply_actions(rest, source, prompt, state, ctx, pending, view)
+  end
+
   defp apply_actions([action | rest], source, prompt, state, ctx, pending, view) do
+    state = if action == :enter and is_nil(state.search), do: maybe_expand_abbrev(state, ctx), else: state
+
     case Editor.handle(state, action) do
       {:submit, line} ->
         move_down = view.rows - 1 - view.cursor_row
@@ -287,6 +296,31 @@ defmodule Alchemsh.Reader do
 
     rendered = rendered_lines |> Enum.reverse() |> Enum.join("\n")
     {rendered, max(total_rows, 1), cursor_row, cursor_col}
+  end
+
+  defp maybe_expand_abbrev(state, %{abbrevs: abbrevs}) when map_size(abbrevs) == 0, do: state
+
+  defp maybe_expand_abbrev(state, %{abbrevs: abbrevs}) do
+    if state.cursor == String.length(state.buffer) do
+      trimmed = String.trim_leading(state.buffer)
+
+      if not String.contains?(trimmed, [" ", "\t", "\n"]) do
+        case Map.fetch(abbrevs, trimmed) do
+          {:ok, expansion} ->
+            lead_len = String.length(state.buffer) - String.length(trimmed)
+            lead = String.slice(state.buffer, 0, lead_len)
+            next = lead <> expansion
+            %{state | buffer: next, cursor: String.length(next)}
+
+          :error ->
+            state
+        end
+      else
+        state
+      end
+    else
+      state
+    end
   end
 
   defp format_columns(items, cols) do

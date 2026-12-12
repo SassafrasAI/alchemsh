@@ -16,6 +16,7 @@ defmodule Alchemsh.Engine do
     ctx = if opts[:nested], do: ctx, else: Context.sync_cwd(ctx)
 
     with {:ok, expanded} <- history(line, ctx, opts) do
+      expanded = if opts[:nested], do: expanded, else: expand_abbrev(expanded, ctx)
       expanded = if opts[:nested], do: expanded, else: rewrite_pipe(expanded, ctx)
 
       case Alchemsh.Classifier.classify(expanded, ctx) do
@@ -107,7 +108,8 @@ defmodule Alchemsh.Engine do
       {left, right} ->
         command = String.trim(left)
 
-        if command != "" and Alchemsh.Classifier.classify(command, ctx) == :shell do
+        if command != "" and not trailing_elixir_pipe_stage?(command, ctx) and
+             Alchemsh.Classifier.classify(command, ctx) == :shell do
           "Alchemsh.capture(" <> inspect(command) <> ") |> " <> right
         else
           line
@@ -115,6 +117,19 @@ defmodule Alchemsh.Engine do
 
       _ ->
         line
+    end
+  end
+
+  # Leave `ls | lines |> Enum.take(5)` and `yes y | stream |> Enum.take(3)`
+  # intact so Parser splits on `|` and treats the RHS as an ElixirStage.
+  defp trailing_elixir_pipe_stage?(left, _ctx) do
+    case Alchemsh.Text.split_pipes(left) do
+      {:ok, segs} when length(segs) > 1 ->
+        last = segs |> List.last() |> String.trim()
+        last in ["input", "lines", "stream"] or Alchemsh.Parser.elixir_stage?(last)
+
+      _ ->
+        false
     end
   end
 
@@ -126,17 +141,111 @@ defmodule Alchemsh.Engine do
     end
   end
 
-  defp expand_history(line, ctx) do
-    case Regex.run(~r/^\s*(!!|!-?\d+)(.*)$/s, line) do
-      nil ->
-        {:ok, line}
+  defp expand_abbrev(line, %{abbrevs: abbrevs}) when map_size(abbrevs) == 0, do: line
 
-      [_, bang, rest] ->
+  defp expand_abbrev(line, %{abbrevs: abbrevs}) do
+    case Regex.run(~r/^(\s*)(\S+)(.*)$/s, line) do
+      [_, lead, word, rest] ->
+        case Map.fetch(abbrevs, word) do
+          {:ok, expansion} -> lead <> expansion <> rest
+          :error -> line
+        end
+
+      _ ->
+        line
+    end
+  end
+
+  defp expand_history(line, ctx) do
+    trimmed = String.trim(line)
+
+    cond do
+      String.starts_with?(trimmed, "^") ->
+        expand_quick_sub(trimmed, ctx.history)
+
+      match = Regex.run(~r/^\s*(!!|!-?\d+)(.*)$/s, line) ->
+        [_, bang, rest] = match
+
         case lookup(bang, ctx.history) do
           nil -> {:error, "event not found: #{bang}"}
-          hit -> {:ok, hit <> rest}
+          hit -> expand_word_designators(hit <> rest, ctx.history)
         end
+
+      true ->
+        expand_word_designators(line, ctx.history)
     end
+  end
+
+  defp expand_quick_sub(line, history) do
+    case String.split(line, "^") do
+      ["", old, new | _] when old != "" ->
+        case List.last(history) do
+          nil ->
+            {:error, "event not found: #{line}"}
+
+          prev ->
+            if String.contains?(prev, old) do
+              {:ok, String.replace(prev, old, new, global: false)}
+            else
+              {:error, "substitution failed: #{old}"}
+            end
+        end
+
+      _ ->
+        {:ok, line}
+    end
+  end
+
+  defp expand_word_designators(line, history) do
+    if String.contains?(line, ["!$", "!*"]) do
+      case List.last(history) do
+        nil ->
+          {:error, "event not found"}
+
+        prev ->
+          tokens = OptionParser.split(prev)
+          last_arg = List.last(tokens) || ""
+          all_args = tokens |> Enum.drop(1) |> Enum.join(" ")
+
+          expanded =
+            line
+            |> replace_unquoted("!$", last_arg)
+            |> replace_unquoted("!*", all_args)
+
+          {:ok, expanded}
+      end
+    else
+      {:ok, line}
+    end
+  end
+
+  defp replace_unquoted(line, needle, replacement) do
+    do_replace_unquoted(line, needle, replacement, :code, [])
+  end
+
+  defp do_replace_unquoted(<<>>, _needle, _rep, _mode, acc),
+    do: IO.iodata_to_binary(Enum.reverse(acc))
+
+  defp do_replace_unquoted(<<"'", rest::binary>>, needle, rep, :code, acc) do
+    do_replace_unquoted(rest, needle, rep, :sq, ["'" | acc])
+  end
+
+  defp do_replace_unquoted(<<"'", rest::binary>>, needle, rep, :sq, acc) do
+    do_replace_unquoted(rest, needle, rep, :code, ["'" | acc])
+  end
+
+  defp do_replace_unquoted(bin, needle, rep, :code, acc) do
+    if String.starts_with?(bin, needle) do
+      rest = binary_part(bin, byte_size(needle), byte_size(bin) - byte_size(needle))
+      do_replace_unquoted(rest, needle, rep, :code, [rep | acc])
+    else
+      <<ch::utf8, rest::binary>> = bin
+      do_replace_unquoted(rest, needle, rep, :code, [<<ch::utf8>> | acc])
+    end
+  end
+
+  defp do_replace_unquoted(<<ch::utf8, rest::binary>>, needle, rep, mode, acc) do
+    do_replace_unquoted(rest, needle, rep, mode, [<<ch::utf8>> | acc])
   end
 
   defp lookup("!!", history), do: List.last(history)

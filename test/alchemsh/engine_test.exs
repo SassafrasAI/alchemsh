@@ -167,4 +167,57 @@ defmodule Alchemsh.EngineTest do
     refute String.contains?(escaped, "\n")
     assert Alchemsh.History.unescape(escaped) == entry
   end
+
+  test "brace expansion, parameter defaults, here-strings, and globstar", %{ctx: ctx} do
+    assert {:shell, %Result{out: "a.ex b.ex\n"}, ctx} = Engine.eval("echo {a,b}.ex", ctx)
+    assert {:shell, %Result{out: "1 2 3 4\n"}, ctx} = Engine.eval("echo {1..4}", ctx)
+    assert {:shell, %Result{out: "01 02 03\n"}, ctx} = Engine.eval("echo {01..03}", ctx)
+    assert {:shell, %Result{out: "a b c\n"}, ctx} = Engine.eval("echo {a..c}", ctx)
+
+    assert {:shell, %Result{out: "fallback\n"}, ctx} =
+             Engine.eval("echo ${ALCHEMSH_UNSET_VAR:-fallback}", ctx)
+
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("ALCHEMSH_TEST_FOO=hello", ctx)
+    assert {:shell, %Result{out: "5\n"}, ctx} = Engine.eval("echo ${#ALCHEMSH_TEST_FOO}", ctx)
+
+    assert {:shell, %Result{out: "yes\n"}, ctx} =
+             Engine.eval("echo ${ALCHEMSH_TEST_FOO:+yes}", ctx)
+
+    assert {:shell, %Result{out: "HELLO\n"}, _ctx} =
+             Engine.eval(~s/tr a-z A-Z <<< "hello"/, ctx)
+  end
+
+  test "lazy streaming pipe handles infinite producers with early take", %{ctx: ctx} do
+    assert {:elixir, ["y", "y", "y"], _ctx} =
+             Engine.eval("yes y | stream |> Enum.take(3)", ctx)
+  end
+
+  test "pushd, popd, dirs, abbr, and history designators", %{ctx: ctx} do
+    start = ctx.cwd
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("pushd /tmp", ctx)
+    assert ctx.cwd == "/tmp"
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("popd", ctx)
+    assert ctx.cwd == start
+
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("abbr eh echo hello", ctx)
+    assert {:shell, %Result{out: "hello world\n"}, ctx} = Engine.eval("eh world", ctx)
+
+    ctx = %{ctx | history: ["echo alpha beta"]}
+    assert {:shell, %Result{out: "beta\n"}, ctx} = Engine.eval("echo !$", ctx)
+    ctx = %{ctx | history: ["echo alpha beta"]}
+    assert {:shell, %Result{out: "alpha beta\n"}, ctx} = Engine.eval("echo !*", ctx)
+    ctx = %{ctx | history: ["echo foo"]}
+    assert {:shell, %Result{out: "bar\n"}, _ctx} = Engine.eval("^foo^bar", ctx)
+  end
+
+  test "auto-imported Elixir helpers (v, from_json, to_json, table, lines)", %{ctx: ctx} do
+    assert {:elixir, 42, ctx} = Engine.eval("40 + 2", ctx)
+    assert {:elixir, 42, ctx} = Engine.eval("v()", ctx)
+    assert {:elixir, %{"a" => 1}, ctx} = Engine.eval(~s/from_json("{\\"a\\":1}")/, ctx)
+    assert {:elixir, ["a", "b"], ctx} = Engine.eval(~s/lines("a\\nb\\n")/, ctx)
+
+    assert {:elixir, tbl, _ctx} = Engine.eval(~s/table([%{name: "x", n: 1}])/, ctx)
+    assert tbl =~ "name"
+    assert tbl =~ "x"
+  end
 end

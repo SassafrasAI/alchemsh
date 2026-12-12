@@ -90,9 +90,122 @@ defmodule Alchemsh.Expand do
     [seal(open) | done]
     |> Enum.reverse()
     |> Enum.flat_map(fn {text, glob, quoted} ->
-      fields = if glob, do: wildcard(text, ctx), else: [text]
-      Enum.filter(fields, fn field -> field != "" or quoted end)
+      expanded = if quoted, do: [text], else: expand_braces(text)
+
+      Enum.flat_map(expanded, fn item ->
+        fields = if glob or glob?(item), do: wildcard(item, ctx), else: [item]
+        Enum.filter(fields, fn field -> field != "" or quoted end)
+      end)
     end)
+  end
+
+  # Brace expansion: `{a,b,c}` and `{1..5}` / `{a..e}` / `{01..05}`
+  defp expand_braces(text) do
+    case find_top_brace(text) do
+      nil ->
+        [text]
+
+      {prefix, body, suffix} ->
+        case brace_items(body) do
+          nil ->
+            [text]
+
+          items ->
+            Enum.flat_map(items, fn item ->
+              expand_braces(prefix <> item <> suffix)
+            end)
+        end
+    end
+  end
+
+  defp find_top_brace(text), do: do_find_brace(text, 0, byte_size(text))
+
+  defp do_find_brace(_text, i, size) when i >= size, do: nil
+
+  defp do_find_brace(text, i, size) do
+    if :binary.at(text, i) == ?{ do
+      case match_closing_brace(text, i + 1, size, 1) do
+        nil ->
+          nil
+
+        close_idx ->
+          prefix = binary_part(text, 0, i)
+          body = binary_part(text, i + 1, close_idx - i - 1)
+          suffix = binary_part(text, close_idx + 1, size - close_idx - 1)
+          {prefix, body, suffix}
+      end
+    else
+      do_find_brace(text, i + 1, size)
+    end
+  end
+
+  defp match_closing_brace(_text, i, size, _depth) when i >= size, do: nil
+
+  defp match_closing_brace(text, i, size, depth) do
+    case :binary.at(text, i) do
+      ?{ -> match_closing_brace(text, i + 1, size, depth + 1)
+      ?} when depth == 1 -> i
+      ?} -> match_closing_brace(text, i + 1, size, depth - 1)
+      _ -> match_closing_brace(text, i + 1, size, depth)
+    end
+  end
+
+  defp brace_items(body) do
+    cond do
+      String.contains?(body, ",") ->
+        split_brace_commas(body, 0, 0, [], [])
+
+      match = Regex.run(~r/^(-?\d+)\.\.(-?\d+)$/, body) ->
+        [_, a_str, b_str] = match
+        a = String.to_integer(a_str)
+        b = String.to_integer(b_str)
+
+        pad =
+          if (String.starts_with?(a_str, "0") and byte_size(a_str) > 1) or
+               (String.starts_with?(b_str, "0") and byte_size(b_str) > 1) do
+            max(byte_size(a_str), byte_size(b_str))
+          else
+            0
+          end
+
+        step = if a <= b, do: 1, else: -1
+
+        Enum.map(Range.new(a, b, step), fn n ->
+          s = Integer.to_string(n)
+          if pad > 0, do: String.pad_leading(s, pad, "0"), else: s
+        end)
+
+      match = Regex.run(~r/^([a-zA-Z])\.\.([a-zA-Z])$/, body) ->
+        [_, <<a>>, <<b >>] = match
+        step = if a <= b, do: 1, else: -1
+        Enum.map(Range.new(a, b, step), &<<&1>>)
+
+      true ->
+        nil
+    end
+  end
+
+  defp split_brace_commas(body, i, _depth, cur, acc) when i >= byte_size(body) do
+    Enum.reverse([IO.iodata_to_binary(Enum.reverse(cur)) | acc])
+  end
+
+  defp split_brace_commas(body, i, depth, cur, acc) do
+    ch = :binary.at(body, i)
+
+    cond do
+      ch == ?, and depth == 0 ->
+        item = IO.iodata_to_binary(Enum.reverse(cur))
+        split_brace_commas(body, i + 1, 0, [], [item | acc])
+
+      ch == ?{ ->
+        split_brace_commas(body, i + 1, depth + 1, [ch | cur], acc)
+
+      ch == ?} ->
+        split_brace_commas(body, i + 1, max(depth - 1, 0), [ch | cur], acc)
+
+      true ->
+        split_brace_commas(body, i + 1, depth, [ch | cur], acc)
+    end
   end
 
   defp wildcard(pattern, ctx) do
@@ -149,6 +262,25 @@ defmodule Alchemsh.Expand do
 
   defp quoted_piece({:param, name}, ctx) do
     {:ok, param_string(ctx, name), ctx}
+  end
+
+  defp quoted_piece({:param_len, name}, ctx) do
+    {:ok, Integer.to_string(String.length(param_string(ctx, name))), ctx}
+  end
+
+  defp quoted_piece({:param_op, name, op, arg}, ctx) do
+    raw = Alchemsh.Context.get_env(ctx, name)
+    val = if raw == nil, do: nil, else: Alchemsh.Context.export_string(name, raw)
+
+    result =
+      case op do
+        ":-" -> if val in [nil, ""], do: arg, else: val
+        "-" -> if val == nil, do: arg, else: val
+        ":+" -> if val not in [nil, ""], do: arg, else: ""
+        "+" -> if val != nil, do: arg, else: ""
+      end
+
+    {:ok, result, ctx}
   end
 
   defp quoted_piece({:capture, cmd}, ctx) do
@@ -345,12 +477,15 @@ defmodule Alchemsh.Expand do
   end
 
   defp scan(<<"${", rest::binary>>, acc) do
-    {name, rest} = take_ident(rest)
+    case take_group(rest, ?{, ?}) do
+      {:error, _} ->
+        {:error, "unclosed ${}"}
 
-    cond do
-      name == "" -> {:error, "bad ${\} expansion"}
-      String.starts_with?(rest, "}") -> scan(binary_drop(rest, 1), [{:param, name} | acc])
-      true -> {:error, "unclosed ${\}"}
+      {:ok, body, tail} ->
+        case parse_braced_param(body) do
+          {:ok, token} -> scan(tail, [token | acc])
+          {:error, msg} -> {:error, msg}
+        end
     end
   end
 
@@ -378,6 +513,38 @@ defmodule Alchemsh.Expand do
   defp scan(bin, acc) do
     {text, rest} = take_plain(bin, [])
     scan(rest, [{:text, text} | acc])
+  end
+
+  defp parse_braced_param("#" <> rest) do
+    case take_ident(rest) do
+      {name, ""} when name != "" -> {:ok, {:param_len, name}}
+      _ -> {:error, "bad ${#} expansion"}
+    end
+  end
+
+  defp parse_braced_param(body) do
+    case take_ident(body) do
+      {"", _} ->
+        {:error, "bad ${} expansion"}
+
+      {name, ""} ->
+        {:ok, {:param, name}}
+
+      {name, ":-" <> arg} ->
+        {:ok, {:param_op, name, ":-", arg}}
+
+      {name, "-" <> arg} ->
+        {:ok, {:param_op, name, "-", arg}}
+
+      {name, ":+" <> arg} ->
+        {:ok, {:param_op, name, ":+", arg}}
+
+      {name, "+" <> arg} ->
+        {:ok, {:param_op, name, "+", arg}}
+
+      _ ->
+        {:error, "bad ${} expansion"}
+    end
   end
 
   defp take_plain(bin, acc) do
@@ -446,6 +613,4 @@ defmodule Alchemsh.Expand do
   defp take_group(<<ch::utf8, rest::binary>>, open, close, depth, mode, false, acc) do
     take_group(rest, open, close, depth, mode, false, [<<ch::utf8>> | acc])
   end
-
-  defp binary_drop(bin, n), do: binary_part(bin, n, byte_size(bin) - n)
 end

@@ -9,10 +9,15 @@ defmodule Alchemsh.Builtins do
 
   def dispatch("cd", args, ctx, _opts), do: cd(args, ctx)
   def dispatch("pwd", _args, ctx, _opts), do: ok((ctx.cwd || "") <> "\n", ctx)
+  def dispatch("pushd", args, ctx, _opts), do: pushd(args, ctx)
+  def dispatch("popd", _args, ctx, _opts), do: popd(ctx)
+  def dispatch("dirs", _args, ctx, _opts), do: dirs(ctx)
   def dispatch("export", args, ctx, _opts), do: export(args, ctx)
   def dispatch("unset", args, ctx, _opts), do: unset(args, ctx)
   def dispatch("alias", args, ctx, _opts), do: alias_cmd(args, ctx)
   def dispatch("unalias", args, ctx, _opts), do: unalias(args, ctx)
+  def dispatch("abbr", args, ctx, _opts), do: abbr_cmd(args, ctx)
+  def dispatch("unabbr", args, ctx, _opts), do: unabbr_cmd(args, ctx)
   def dispatch("history", _args, ctx, _opts), do: history(ctx)
   def dispatch("jobs", _args, ctx, _opts), do: jobs(ctx)
   def dispatch("fg", args, ctx, _opts), do: fg(args, ctx)
@@ -120,6 +125,85 @@ defmodule Alchemsh.Builtins do
 
   defp unalias(args, ctx) do
     ctx = %{ctx | aliases: Map.drop(ctx.aliases, args)}
+    {:ok, %Result{}, ctx}
+  end
+
+  defp pushd([], ctx) do
+    case ctx.dir_stack do
+      [top | rest] ->
+        prev = ctx.cwd
+        case cd([top], ctx) do
+          {:ok, %Result{status: 0}, ctx} ->
+            ctx = %{ctx | dir_stack: [prev | rest]}
+            dirs(ctx)
+
+          other ->
+            other
+        end
+
+      [] ->
+        {:ok, %Result{status: 1, out: "pushd: no other directory\n"}, ctx}
+    end
+  end
+
+  defp pushd([dir | _], ctx) do
+    prev = ctx.cwd
+
+    case cd([dir], ctx) do
+      {:ok, %Result{status: 0}, ctx} ->
+        ctx = %{ctx | dir_stack: [prev | ctx.dir_stack]}
+        dirs(ctx)
+
+      other ->
+        other
+    end
+  end
+
+  defp popd(ctx) do
+    case ctx.dir_stack do
+      [] ->
+        {:ok, %Result{status: 1, out: "popd: directory stack empty\n"}, ctx}
+
+      [top | rest] ->
+        case cd([top], ctx) do
+          {:ok, %Result{status: 0}, ctx} ->
+            ctx = %{ctx | dir_stack: rest}
+            dirs(ctx)
+
+          other ->
+            other
+        end
+    end
+  end
+
+  defp dirs(ctx) do
+    entries = [ctx.cwd | ctx.dir_stack] |> Enum.join(" ")
+    ok(entries <> "\n", ctx)
+  end
+
+  defp abbr_cmd([], ctx) do
+    out =
+      ctx.abbrevs
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {name, val} -> "abbr #{name} #{val}" end)
+
+    ok(newline(out), ctx)
+  end
+
+  defp abbr_cmd([name], ctx) do
+    case Map.fetch(ctx.abbrevs, name) do
+      {:ok, val} -> ok("abbr #{name} #{val}\n", ctx)
+      :error -> {:ok, %Result{status: 1, out: "abbr: #{name}: not found\n"}, ctx}
+    end
+  end
+
+  defp abbr_cmd([name | rest], ctx) do
+    ctx = %{ctx | abbrevs: Map.put(ctx.abbrevs, name, Enum.join(rest, " "))}
+    {:ok, %Result{}, ctx}
+  end
+
+  defp unabbr_cmd(args, ctx) do
+    ctx = %{ctx | abbrevs: Map.drop(ctx.abbrevs, args)}
     {:ok, %Result{}, ctx}
   end
 
@@ -276,13 +360,14 @@ defmodule Alchemsh.Builtins do
   defp help_text do
     """
     alchemsh builtins:
-      cd pwd export unset alias unalias
+      cd pwd pushd popd dirs export unset alias unalias abbr unabbr
       jobs fg bg disown exit quit
       which type source history help set command
       true false
 
     Elixir runs as Elixir. Programs, pipes, and redirects run as a shell.
     $(cmd) and ~o(cmd) capture stdout. $[cmd] and ~x(cmd) run in the foreground.
+    Helpers: lines/1, from_json/1, to_json/1, table/1, glob/1, v/0, last_result/0.
     """
   end
 end

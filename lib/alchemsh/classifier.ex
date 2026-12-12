@@ -104,10 +104,10 @@ defmodule Alchemsh.Classifier do
     name = Alchemsh.Text.command_name(line)
 
     cond do
+      shell_only_syntax?(line) -> true
       explicit_call?(line) -> false
       elixir_syntax?(line) -> false
       leading_assign?(line) -> true
-      shell_only_syntax?(line) -> true
       semicolon_shell?(line, ctx) -> true
       bare_boolean?(name, line) -> false
       builtin_word?(name) -> true

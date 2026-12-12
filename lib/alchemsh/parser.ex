@@ -242,6 +242,7 @@ defmodule Alchemsh.Parser do
 
   defp op_at(rest) do
     cond do
+      String.starts_with?(rest, "<<<") -> {:ok, {:redir, :herestring}, 3}
       String.starts_with?(rest, "&>>") -> {:ok, {:redir, :all_append}, 3}
       String.starts_with?(rest, "2>>") -> {:ok, {:redir, :err_append}, 3}
       String.starts_with?(rest, "2>&1") -> {:ok, {:redir, :err_to_out}, 4}

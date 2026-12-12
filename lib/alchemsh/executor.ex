@@ -12,7 +12,7 @@ defmodule Alchemsh.Executor do
 
     case run_seqs(seqs, ctx, opts, nil) do
       {:ok, %Result{} = result, ctx} ->
-        {:shell, result, %{ctx | last_status: result.status}}
+        {:shell, result, %{ctx | last_status: result.status, last_result: result}}
 
       {:ok, nil, ctx} ->
         {:shell, %Result{}, ctx}
@@ -104,7 +104,20 @@ defmodule Alchemsh.Executor do
     run_stage(stage, ctx, opts, input, seen(opts))
   end
 
+  defp run_stages([%Command{redirects: [], assigns: assigns} = cmd, %ElixirStage{source: source} = next_stage | rest], ctx, opts, input)
+       when input in [nil, ""] do
+    if Regex.match?(~r/\bstream\b/, source) and streamable_command?(cmd, ctx, opts) do
+      run_stream_stage(cmd, assigns, next_stage, rest, ctx, opts)
+    else
+      run_eager_stage(cmd, [next_stage | rest], ctx, opts, input)
+    end
+  end
+
   defp run_stages([stage | rest], ctx, opts, input) do
+    run_eager_stage(stage, rest, ctx, opts, input)
+  end
+
+  defp run_eager_stage(stage, rest, ctx, opts, input) do
     capture = Keyword.put(opts, :mode, :capture)
 
     case run_stage(stage, ctx, capture, input, seen(opts)) do
@@ -120,6 +133,44 @@ defmodule Alchemsh.Executor do
       other ->
         other
     end
+  end
+
+  defp streamable_command?(%Command{words: [%Word{parts: [{:raw, name}]} | _]}, ctx, opts) do
+    external_stage?(%Command{words: [%Word{parts: [{:raw, name}]}]}, ctx, opts) and
+      Which.find(name, ctx) != nil
+  end
+
+  defp streamable_command?(_, _, _), do: false
+
+  defp run_stream_stage(cmd, assigns, %ElixirStage{source: source}, rest, ctx, opts) do
+    with {:ok, extra_env, ctx} <- expand_assigns(assigns, ctx),
+         {:ok, [prog | _] = argv, ctx} <- Expand.expand_words(cmd.words, ctx) do
+      lookup_ctx = apply_temp_path(ctx, extra_env)
+
+      case Which.find(prog, lookup_ctx) do
+        nil ->
+          run_eager_stage(cmd, [%ElixirStage{source: source} | rest], ctx, opts, nil)
+
+        exe ->
+          stream = Alchemsh.Stream.lines(exe, argv, ctx, extra_env)
+          {ctx, added} = add_stream_bind(ctx, stream)
+
+          case Alchemsh.Evaluator.eval(source, ctx, nested: true) do
+            {:ok, value, ctx} ->
+              ctx = drop_added(ctx, added)
+              value = apply_fun(value, stream)
+              if rest == [], do: {:ok, value, ctx}, else: run_stages(rest, ctx, opts, value)
+
+            {:error, message, ctx} ->
+              {:error, message, drop_added(ctx, added)}
+          end
+      end
+    end
+  end
+
+  defp add_stream_bind(ctx, stream) do
+    {binding, added} = add_bind(ctx.binding, [], :stream, stream)
+    {%{ctx | binding: binding}, added}
   end
 
   defp run_stage(%ElixirStage{source: source}, ctx, _opts, input, _seen) do
@@ -285,19 +336,48 @@ defmodule Alchemsh.Executor do
 
   defp external_via_shell(command, ctx, opts, input) do
     mode = Keyword.get(opts, :mode, :foreground)
-    {command, temp} = attach_stdin(command, input)
 
-    try do
-      case render_command(command, ctx) do
-        {:ok, script, ctx} ->
-          script = wrap(script, mode)
-          Alchemsh.Proc.run(script, ctx, Keyword.put(opts, :command, script))
+    case extract_herestring(command, ctx) do
+      {:ok, command, hs_input, ctx} ->
+        effective_input = hs_input || input
+        {command, temp} = attach_stdin(command, effective_input)
 
-        other ->
-          other
-      end
-    after
-      if temp && mode != :background, do: File.rm(temp)
+        try do
+          case render_command(command, ctx) do
+            {:ok, script, ctx} ->
+              script = wrap(script, mode)
+              Alchemsh.Proc.run(script, ctx, Keyword.put(opts, :command, script))
+
+            other ->
+              other
+          end
+        after
+          if temp && mode != :background, do: File.rm(temp)
+        end
+
+      {:error, _, _} = err ->
+        err
+    end
+  end
+
+  defp extract_herestring(%Command{redirects: redirects} = command, ctx) do
+    {herestrings, rest} = Enum.split_with(redirects, &match?({:herestring, _}, &1))
+
+    case herestrings do
+      [] ->
+        {:ok, command, nil, ctx}
+
+      _ ->
+        {:herestring, word} = List.last(herestrings)
+
+        case Expand.expand_word(word, ctx) do
+          {:ok, values, ctx} ->
+            text = Enum.join(values, " ") <> "\n"
+            {:ok, %{command | redirects: rest}, text, ctx}
+
+          {:error, _, _} = err ->
+            err
+        end
     end
   end
 
@@ -413,6 +493,17 @@ defmodule Alchemsh.Executor do
 
   defp redirect_piece({kind, nil}, ctx) when kind in [:err_to_out, :out_to_err] do
     {:ok, redir_text(kind, nil), ctx}
+  end
+
+  defp redirect_piece({:herestring, word}, ctx) do
+    case Expand.expand_word(word, ctx) do
+      {:ok, values, ctx} ->
+        text = Enum.join(values, " ")
+        {:ok, " <<< " <> Quote.sh(text), ctx}
+
+      {:error, _, _} = error ->
+        error
+    end
   end
 
   defp redirect_piece({kind, word}, ctx) do

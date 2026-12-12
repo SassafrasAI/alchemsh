@@ -2,8 +2,8 @@ defmodule Alchemsh.Which do
   @moduledoc false
 
   @builtins ~w(
-    cd pwd export unset alias unalias history jobs fg bg disown
-    exit quit which type source help set command true false
+    cd pwd pushd popd dirs export unset alias unalias abbr unabbr
+    history jobs fg bg disown exit quit which type source help set command true false
   )
 
   @cache_key :alchemsh_which_cache

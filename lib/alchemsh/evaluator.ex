@@ -80,6 +80,7 @@ defmodule Alchemsh.Evaluator do
   defp ensure_imports(ctx) do
     ctx
     |> maybe_import("import Alchemsh.Sigils", :sigil_o, 2)
+    |> maybe_import("import Alchemsh.Helpers", :from_json, 1)
     |> maybe_import("import IEx.Helpers, only: [h: 1, i: 1]", :h, 1)
   end
 
@@ -101,7 +102,13 @@ defmodule Alchemsh.Evaluator do
 
     try do
       {value, binding, env} = :elixir.eval_forms(quoted, ctx.binding, ctx.lexical_env)
-      ctx = Alchemsh.current() |> Map.put(:binding, binding) |> Map.put(:lexical_env, env)
+
+      ctx =
+        Alchemsh.current()
+        |> Map.put(:binding, binding)
+        |> Map.put(:lexical_env, env)
+        |> Map.put(:last_value, value)
+
       ctx = Alchemsh.Context.sync_cwd(ctx)
       {:ok, value, Alchemsh.commit(ctx)}
     rescue
