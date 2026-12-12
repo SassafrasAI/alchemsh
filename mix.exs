@@ -14,7 +14,11 @@ defmodule Alchemsh.MixProject do
         path: "priv/alchemsh.escript",
         emu_args: "+sbwt none +sbwtdcpu none +sbwtdio none"
       ],
-      description: "An Elixir-powered Unix shell"
+      description: "An Elixir- and OTP-powered Unix shell",
+      package: [
+        licenses: ["BSD-3-Clause"],
+        links: %{"GitHub" => "https://github.com/SassafrasAI/alchemsh"}
+      ]
     ]
   end
 
