@@ -19,8 +19,8 @@ Before diving into recipes, keep these four bridges between Unix and Elixir in m
 | `cmd "#{expr}"` / `cmd @{list}` | Elixir -> Shell | `#{expr}` splices one value into a shell word; `@{list}` splats a list into separate arguments |
 
 Two REPL habits that pay off immediately:
-- `table/1`, `hexdump/2`, and `logs/2` return plain-ASCII strings. Pipe them into `|> IO.puts()` to print cleanly without `inspect/1` quotes or truncation.
-- To display a formatted table AND still keep the structured list in `v()` for your next command, use `|> tap(&(table(&1) |> IO.puts()))`.
+- End any display pipeline with `|> show()` instead of `|> table() |> IO.puts()`. `show()` prints a clean aligned table (or raw text for `hexdump`/`logs`), truncates huge cells to 64 chars (`show(max_col: :infinity)` for full text), suppresses noisy REPL `inspect` output, AND still returns the original structured data so `v()` and variable bindings keep the real Elixir list or map.
+- Use the terse shell-data helpers (`stat`, `cols`, `where`, `pick`, `pluck`, `top`, `bottom`, `tally`) for 1-line queries, and drop into full `Enum`/`Stream`/OTP whenever you want custom transformations.
 
 ## Contents
 
@@ -37,47 +37,38 @@ Two REPL habits that pay off immediately:
 
 ## 1. Filesystem, Disk Triage, and Binary Forensics
 
-### 1.1 Top-N Largest Files via `File.stat!`
+### 1.1 Top-N Largest Files via `stat/1`
 
 **Problem:** Find the biggest files in a project or directory tree without fighting `du`/`sort`/`awk` flag differences across Linux and macOS, and keep the paths as structured data for follow-up inspection.
 
-**Step 1 -- Collect, sort, and render the top 10:**
+**Step 1 -- One-line triage with `stat`, `where`, `top`, and `show`:**
 
 ```elixir
-top_files =
-  glob("**/*")
-  |> Enum.filter(&File.regular?/1)
-  |> Enum.map(fn path ->
-    stat = File.stat!(path)
-    %{
-      kb: Float.round(stat.size / 1024, 1),
-      bytes: stat.size,
-      path: Path.relative_to_cwd(path)
-    }
-  end)
-  |> Enum.sort_by(& &1.bytes, :desc)
-  |> Enum.take(10)
-
-top_files |> table() |> IO.puts()
+top_files = stat("**/*") |> where(:type, :regular) |> top(10, :size) |> pick([:name, :size, :mtime]) |> show()
 ```
 
-**Data shape returned:** `top_files` is a list of maps:
+Or pipe any Unix command straight into `stat()`:
+
+```elixir
+ls | lines |> stat() |> where(:size, &(&1 > 1000)) |> top(5, :size) |> show()
+```
+
+**Data shape returned:** `top_files` (and `v()`) is a list of maps:
 ```elixir
 [
-  %{bytes: 2_451_890, kb: 2394.4, path: "priv/alchemsh.escript"},
-  %{bytes: 41_216, kb: 40.3, path: "priv/alchemsh_exec"}
+  %{mtime: "2026-12-11 22:30:00", name: "priv/alchemsh.escript", size: 1_825_730},
+  %{mtime: "2026-12-11 22:10:00", name: "priv/alchemsh_exec", size: 41_216}
 ]
 ```
-`table/1` sorts column headers alphabetically (`bytes | kb | path`) and aligns every column in plain ASCII.
 
 **Step 2 -- Slice, sum, or act on the result:**
 
 ```elixir
 # Total size of those 10 files in MB
-top_files |> Enum.sum_by(& &1.bytes) |> then(&Float.round(&1 / 1_048_576, 2))
+top_files |> pluck(:size) |> Enum.sum() |> then(&Float.round(&1 / 1_048_576, 2))
 
 # Inspect just the files over 1 MB using Unix `file` via @{} list splatting
-big = for %{bytes: b, path: p} <- top_files, b > 1_048_576, do: p
+big = top_files |> where(:size, &(&1 > 1_048_576)) |> pluck(:name)
 file @{big}
 ```
 
@@ -424,16 +415,45 @@ Map.take(mem, ["MemTotal", "MemFree", "MemAvailable", "Buffers", "Cached"])
 
 ---
 
-### 2.2 Process Triage with `ps aux |> regex_table(...)`
+### 2.2 Process Triage with `cols/2` (and `regex_table/2` for irregular text)
 
-**Problem:** Turn unstructured columnar Unix tool output (`ps aux`, `ss -tulpn`, `df -h`, `ls -la`) into typed maps without brittle `awk '{print $2}'` field counting.
+**Problem:** Turn columnar Unix tool output (`ps aux`, `df -h`, `docker ps`, `kubectl get pods`, `ss -tulpn`) into structured maps without brittle `awk '{print $2}'` field counting or hand-written regexes.
 
-When the regex passed to `regex_table/2` contains named captures (`(?<name>...)`), `regex_table/2` returns a list of string-keyed maps and silently skips non-matching lines (such as headers). Without named captures, it returns a list of positional capture lists.
+**Step 1 -- One-line triage with `cols()` (zero regex):**
 
-**Step 1 -- Parse `ps aux` into structured process rows:**
+`cols()` reads line 1 as headers and preserves spaces in the final column (`COMMAND`, `Mounted on`, etc.). `top()` automatically sorts numeric strings like `"12.4"` or `"85%"` numerically:
 
 ```elixir
-procs =
+# Top 10 memory and CPU consumers
+procs = ps aux |> cols()
+procs |> top(10, "%MEM") |> pick(["USER", "PID", "%MEM", "COMMAND"]) |> show()
+procs |> top(10, "%CPU") |> pick(["USER", "PID", "%CPU", "COMMAND"]) |> show()
+
+# Count processes per user
+procs |> tally("USER") |> show()
+
+# Works on df -h and docker ps (use wide: true when columns have internal spaces)
+df -h |> cols() |> top(5, "Use%") |> show()
+docker ps |> cols(wide: true) |> pick(["NAMES", "IMAGE", "STATUS"]) |> show()
+```
+
+**Step 2 -- Safely inspect and kill matching PIDs:**
+
+```elixir
+# Always inspect targets first
+targets = procs |> where("COMMAND", ~r/stale_worker/) |> pick(["USER", "PID", "COMMAND"]) |> show()
+
+# Extract PIDs with pluck() and splat into `kill` with @{}
+pids = targets |> pluck("PID")
+kill -TERM @{pids}
+```
+
+**Step 3 -- Need custom typed casting or irregular non-headered logs? Drop into `regex_table/2` + `Enum`:**
+
+When the regex passed to `regex_table/2` contains named captures (`(?<name>...)`), `regex_table/2` returns a list of string-keyed maps and silently skips non-matching lines:
+
+```elixir
+typed =
   ps aux
   |> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)\s+(?<cpu>\d+\.\d+)\s+(?<mem>\d+\.\d+)\s+\d+\s+(?<rss>\d+)\s+\S+\s+(?<stat>\S+)\s+\S+\s+\S+\s+(?<cmd>.+)$/)
   |> Enum.map(fn row ->
@@ -441,27 +461,11 @@ procs =
       user: row["user"],
       pid: String.to_integer(row["pid"]),
       cpu: String.to_float(row["cpu"]),
-      mem: String.to_float(row["mem"]),
-      rss_mb: Float.round(String.to_integer(row["rss"]) / 1024, 1),
-      stat: row["stat"],
-      cmd: String.slice(row["cmd"], 0, 50)
+      rss_mb: Float.round(String.to_integer(row["rss"]) / 1024, 1)
     }
   end)
-```
 
-**Data shape returned:** List of typed maps (`pid` integer, `cpu`/`mem`/`rss_mb` floats).
-
-**Step 2 -- Top 10 CPU and top 10 memory consumers:**
-
-```elixir
-procs |> Enum.sort_by(& &1.cpu, :desc) |> Enum.take(10) |> table() |> IO.puts()
-procs |> Enum.sort_by(& &1.rss_mb, :desc) |> Enum.take(10) |> table() |> IO.puts()
-```
-
-**Step 3 -- Group memory and process counts by user:**
-
-```elixir
-procs
+typed
 |> Enum.group_by(& &1.user)
 |> Enum.map(fn {user, list} ->
   %{
@@ -471,21 +475,8 @@ procs
     rss_mb: Float.round(Enum.sum_by(list, & &1.rss_mb), 1)
   }
 end)
-|> Enum.sort_by(& &1.rss_mb, :desc)
-|> table()
-|> IO.puts()
-```
-
-**Step 4 -- Safely inspect and kill matching PIDs:**
-
-```elixir
-# Always inspect targets first
-targets = Enum.filter(procs, &String.contains?(&1.cmd, "stale_worker"))
-targets |> table() |> IO.puts()
-
-# Extract PIDs and splat into `kill` with @{}
-pids = Enum.map(targets, & &1.pid)
-kill -TERM @{pids}
+|> top(10, :rss_mb)
+|> show()
 ```
 
 ---

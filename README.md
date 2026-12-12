@@ -37,12 +37,13 @@ Traditional shells treat everything as byte streams. That is great for `cat a | 
 
 | Task | Traditional Shell | alchemsh |
 | --- | --- | --- |
-| Top 5 largest files | `find . -maxdepth 2 -type f -printf '%s %p\n' \| sort -nr \| head -5` (GNU-only flags, breaks on newlines) | `find . -maxdepth 2 -type f \| lines \|> Enum.map(&%{file: &1, bytes: File.stat!(&1).size}) \|> Enum.sort_by(&(-&1.bytes)) \|> Enum.take(5) \|> table() \|> IO.puts()` |
-| Read `/etc/os-release` fields | `. /etc/os-release && echo "$ID $PRETTY_NAME"` (executes arbitrary shell code!) | `os = cat /etc/os-release \|> kv(); echo "#{os["ID"]} #{os["PRETTY_NAME"]}"` |
-| Branch + dirty check across 15 repos in parallel | Nested `xargs -P` + subshell quoting | `glob("/var/tank/projects/sassafras/*") \|> pmap(&%{repo: Path.basename(&1), branch: ~o(git -C #{&1} branch --show-current)}) \|> table() \|> IO.puts()` |
-| Stop after 5 matches from an infinite stream | Buffer traps or `SIGPIPE` surprises | `find / -type f \| stream \|> Stream.filter(&String.ends_with?(&1, ".conf")) \|> Enum.take(5)` |
-| Run a dev server with crash restarts + logs | `my_server > /tmp/log 2>&1 &` (dies silently, leaks PID) | `supervise(:api, "mix phx.server")` then `logs(:api, tail: 40) \|> IO.puts()` |
-| Query a live Elixir/Phoenix node | Open a separate `iex --remsh`, copy-paste output | `attach(:"aeon@127.0.0.1", cookie: :secret)` then `nodes() \|> pmap(&node_info/1) \|> table() \|> IO.puts()` |
+| Top 5 largest files | `find . -type f -printf '%s %p\n' \| sort -nr \| head -5` (GNU-only flags, breaks on newlines) | `stat("**/*") \|> where(:type, :regular) \|> top(5, :size) \|> show()` |
+| Top 5 memory-hungry processes | `ps aux --sort=-%mem \| head -6` (GNU-only, raw text) | `ps aux \|> cols() \|> top(5, "%MEM") \|> pick(["USER", "PID", "%MEM", "COMMAND"]) \|> show()` |
+| Count processes per user | `ps aux \| awk 'NR>1 {c[$1]++} END {for (u in c) print c[u], u}' \| sort -nr` | `ps aux \|> cols() \|> tally("USER") \|> show()` |
+| Read `/etc/os-release` safely | `. /etc/os-release && echo "$ID $PRETTY_NAME"` (executes arbitrary shell code!) | `os = cat /etc/os-release \|> kv(); echo "#{os["ID"]} #{os["PRETTY_NAME"]}"` |
+| Stop after 5 matches from an infinite stream | Buffer traps or `SIGPIPE` surprises | `yes y \| stream \|> Enum.take(5)` |
+| Run a dev server with crash restarts + logs | `my_server > /tmp/log 2>&1 &` (dies silently, leaks PID) | `supervise(:api, "mix phx.server")` then `logs(:api, tail: 40) \|> show()` |
+| Query a live Elixir/Phoenix node | Open a separate `iex --remsh`, copy-paste output | `attach(:"aeon@127.0.0.1", cookie: :secret)` then `nodes() \|> pmap(&node_info/1) \|> show()` |
 
 ---
 
@@ -115,69 +116,67 @@ Want the full newcomer walkthrough with a Bash-to-alchemsh Rosetta Stone? Read [
 
 Below are concrete, end-to-end examples showing not just how to call each helper, but **what data you get back and what you can do with it next**.
 
-### 1. Turning Config & Command Output into Live Maps (`kv`, `from_json`, `csv`, `jsonl`, `regex_table`)
+### 1. Everyday Data Pipelines Without `awk`/`jq`/`sed` (`cols`, `kv`, `from_json`, `csv`, `jsonl`)
+
+`alchemsh` ships terse, composable data helpers (`cols`, `stat`, `where`, `pick`, `pluck`, `top`, `bottom`, `tally`, `show`) so daily shell tasks stay short -- while full Elixir (`Enum`, `Stream`, pattern matching, OTP) is always right underneath when you need custom logic.
+
+`show()` prints a clean aligned table (truncating super-wide cells to 64 chars by default) **and** returns the original structured data unchanged, so `v()` and variable bindings still hold the real Elixir list or map with zero extra noise.
 
 Start with `/etc/os-release` (or `git config -l`, HTTP headers, `systemctl show`):
 
 ```elixir
-# Parse KEY=VALUE lines into a real Elixir map
-os = cat /etc/os-release |> kv()
-# => %{"ID" => "omarchy", "NAME" => "Omarchy", "PRETTY_NAME" => "Omarchy ...", ...}
+# Parse KEY=VALUE lines into a real Elixir map and display it cleanly
+os = cat /etc/os-release |> kv() |> show()
 
-# 1. Print it as a clean aligned table
-os |> Map.to_list() |> table() |> IO.puts()
-
-# 2. Extract fields directly or via pattern matching
+# Extract fields directly or via pattern matching
 os["ID"]
 %{"ID" => id, "PRETTY_NAME" => pretty} = os
 
-# 3. Filter to just URL keys
-os |> Enum.filter(fn {k, _} -> String.ends_with?(k, "_URL") end) |> Map.new()
-
-# 4. Export to JSON or stash in ETS memory for later commands
-os |> to_json() |> IO.puts()
+# Keep only a few keys or export to JSON / ETS stash
+os |> pick(["ID", "NAME", "BUILD_ID"]) |> to_json() |> show()
 stash(:os_info, os)
 
-# 5. Splice fields straight back into Unix commands
+# Splice fields straight back into Unix commands
 echo "Host #{$(hostname)} runs #{os["PRETTY_NAME"]} (#{os["ID"]})"
 
-# 6. Branch logic in scripts or ~/.config/alchemsh/init.exs
+# Branch logic in scripts or ~/.config/alchemsh/init.exs
 if os["ID"] == "omarchy", do: abbr("up", "yay -Syu")
 ```
 
-The exact same workflow applies to JSON APIs, CSVs, JSONL logs, and arbitrary tabular CLI tools:
+The exact same 1-line flow works on `ps aux`, `df -h`, GitHub CLI JSON, CSVs, and JSONL logs:
 
 ```elixir
-# GitHub CLI JSON -> filter -> render ASCII table
+# Headered Unix tables (ps, df, docker, kubectl) -> ZERO regex
+ps aux |> cols() |> top(5, "%MEM") |> pick(["USER", "PID", "%MEM", "COMMAND"]) |> show()
+ps aux |> cols() |> tally("USER") |> show()
+df -h |> cols() |> top(5, "Use%") |> show()
+
+# GitHub CLI JSON -> filter -> pick -> display
 repos = gh repo list --limit 50 --json name,visibility,isArchived |> from_json()
-repos |> Enum.filter(&(&1["visibility"] == "PUBLIC" and not &1["isArchived"])) |> table() |> IO.puts()
+repos |> where("visibility", "PUBLIC") |> where("isArchived", false) |> show()
 
-# Named regex captures over `ps aux` -> top 5 memory-hungry processes
-ps aux
-|> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)\s+(?<cpu>\S+)\s+(?<mem>\S+)\s+.*?(?<cmd>\S+)$/)
-|> Enum.sort_by(&(-String.to_float(&1["mem"])))
-|> Enum.take(5)
-|> table()
-|> IO.puts()
-
-# RFC-4180 CSV (handles quoted commas, escaped quotes, custom delimiters like "\t")
-rows = cat report.csv |> csv()
-rows |> Enum.group_by(& &1["status"]) |> Enum.map(fn {k, v} -> %{status: k, count: length(v)} end) |> table() |> IO.puts()
+# RFC-4180 CSV -> count rows per status
+cat report.csv |> csv() |> tally("status") |> show()
 
 # JSONL event logs -> count errors by endpoint
-cat events.jsonl |> jsonl() |> Enum.filter(&(&1["level"] == "error")) |> Enum.frequencies_by(& &1["path"])
+cat events.jsonl |> jsonl() |> where("level", "error") |> tally("path") |> show()
+
+# Need custom parsing for irregular text? Drop into regex_table/2 + Enum anytime
+ps aux |> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)/) |> tally("user") |> show()
 ```
 
 ### 2. Filesystem Pipelines, Lazy Streams, and Binary Inspection
 
 ```elixir
-# File stats over shell output: regular files over 1 KB, largest first
-ls | lines
-|> Enum.map(fn f -> s = File.stat!(f); %{name: f, type: s.type, size: s.size} end)
-|> Enum.filter(&(&1.type == :regular and &1.size > 1000))
-|> Enum.sort_by(&(-&1.size))
-|> table()
-|> IO.puts()
+# Top 5 largest regular files in the current tree (no GNU find flags, no File.stat! boilerplate)
+stat("**/*") |> where(:type, :regular) |> top(5, :size) |> pick([:name, :size]) |> show()
+
+# Or pipe any Unix path generator straight into stat()
+ls | lines |> stat() |> where(:size, &(&1 > 1000)) |> top(10, :size) |> show()
+
+# Grab just the filenames from the last shown table via v() and splat into wc
+files = v() |> pluck(:name)
+wc -l @{files}
 
 # Lazy streaming over huge or infinite producers:
 # `stream` runs the command in an isolated pull-driven port owner and closes
@@ -186,7 +185,7 @@ yes y | stream |> Enum.take(5)
 find /var/tank/projects -type f | stream |> Stream.filter(&String.ends_with?(&1, ".ex")) |> Enum.take(10)
 
 # Canonical hex + ASCII dump AND native Elixir binary bitstring pattern matching
-File.read!("priv/alchemsh_exec") |> hexdump(limit: 128) |> IO.puts()
+File.read!("priv/alchemsh_exec") |> hexdump(limit: 128) |> show()
 
 # Check ELF magic header directly via bitstring matching
 <<0x7F, "ELF", bits, endian, _::binary>> = File.read!("priv/alchemsh_exec")
@@ -200,7 +199,7 @@ Because `alchemsh` runs on the BEAM, spawning dozens of concurrent workers is tr
 ```elixir
 # Audit every git repo in a directory in parallel
 glob("/var/tank/projects/sassafras/*")
-|> Enum.filter(&File.dir?(Path.join(&1, ".git")))
+|> where(&File.dir?(Path.join(&1, ".git")))
 |> pmap(fn dir ->
   %{
     repo: Path.basename(dir),
@@ -208,8 +207,7 @@ glob("/var/tank/projects/sassafras/*")
     dirty: ~o(git -C #{dir} status --porcelain) |> lines() |> length()
   }
 end, concurrency: 12)
-|> table()
-|> IO.puts()
+|> show()
 
 # Retry flaky network/API commands with exponential backoff (250ms, 500ms, 1000ms)
 res = retry(3, [backoff: 250], fn -> ~p(curl -sf https://api.github.com/zen) end)
@@ -220,7 +218,7 @@ repos = memo(:gh_repos, [ttl: 300_000], fn -> ~o(gh repo list --limit 100 --json
 # Stash arbitrary Elixir terms (maps, structs, lists, binaries) across commands
 stash(:audit, repos)
 fetch(:audit) |> length()
-stashed() |> table() |> IO.puts()
+stashed() |> show()
 ```
 
 ### 4. OTP-Supervised Services and File Watchers
@@ -233,10 +231,10 @@ supervise(:api, "mix phx.server", restart: :on_failure, backoff_ms: 500)
 supervise(:tunnel, "ssh -N -L 5432:127.0.0.1:5432 prod", restart: :always, backoff_ms: 2_000)
 
 # Inspect status, OS PID, and restart count as a table
-services() |> table() |> IO.puts()
+services() |> show()
 
 # Read captured stdout+stderr without leaving your shell
-logs(:api, tail: 40) |> IO.puts()
+logs(:api, tail: 40) |> show()
 
 # Restart or stop cleanly (tears down descendant OS processes cleanly)
 restart_service(:api)
@@ -245,7 +243,7 @@ stop_service(:tunnel)
 # Lightweight OTP file watchers (zero external tools required)
 on_change(:tests, "lib/**/*.ex", "mix test")
 on_change(:notify, "config/*.exs", fn changed -> IO.puts("Edited: #{Enum.join(changed, ", ")}") end)
-watchers() |> table() |> IO.puts()
+watchers() |> show()
 stop_watcher(:tests)
 ```
 
@@ -258,7 +256,7 @@ Connect your shell directly to any running Phoenix, Elixir, or Nerves node as a 
 attach(:"aeon@127.0.0.1", cookie: :my_cookie)
 
 # Inspect memory, process count, schedulers, run queue, and uptime across all connected nodes
-nodes() |> pmap(&node_info/1) |> table() |> IO.puts()
+nodes() |> pmap(&node_info/1) |> show()
 
 # Run RPCs or evaluate Elixir code remotely and pipe results into local tools
 {:ok, mem} = rpc(:"aeon@127.0.0.1", :erlang, :memory, [])
@@ -268,7 +266,7 @@ nodes() |> pmap(&node_info/1) |> table() |> IO.puts()
   |> Enum.sort_by(fn {_, info} -> -(info[:memory] || 0) end)
   |> Enum.take(5)
 """)
-multicall(:erlang, :system_info, [:process_count]) |> table() |> IO.puts()
+multicall(:erlang, :system_info, [:process_count]) |> show()
 detach(:"aeon@127.0.0.1")
 ```
 
@@ -316,8 +314,7 @@ ssh_stream("prod", "journalctl -f -u myapp") |> Stream.filter(&String.contains?(
 # Compare /etc/os-release across a fleet in parallel
 ssh_map(["web1", "web2", "db1"], "cat /etc/os-release")
 |> Enum.map(fn %{host: h, out: out} -> m = kv(out); %{host: h, distro: m["ID"], version: m["VERSION_ID"]} end)
-|> table()
-|> IO.puts()
+|> show()
 ```
 
 ### 8. Trusted Project Auto-Env (`direnv` Built In)
@@ -408,7 +405,7 @@ See [AGENTS.md](AGENTS.md) for engineering laws and module layout.
 
 ```sh
 make build      # compile priv/alchemsh_exec + MIX_ENV=prod escript (0 warnings)
-make test       # mix test --warnings-as-errors (96 ExUnit tests)
+make test       # mix test --warnings-as-errors (103 ExUnit tests)
 make pty-test   # live PTY end-to-end suite (raw keys, CSI-u, paste, SIGWINCH, Ctrl-C/Z, Starship)
 ```
 

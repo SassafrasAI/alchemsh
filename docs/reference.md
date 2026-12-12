@@ -582,7 +582,22 @@ Additional `Alchemsh.Deps` helpers:
 | `from_json/1` | `from_json(input)` | Decodes binary or `%Result{}` via stdlib `JSON.decode!/1`. | `term()` |
 | `to_json/1` | `to_json(term)` | Encodes Elixir term to JSON binary via stdlib `JSON.encode!/1`. | `String.t()` |
 | `glob/1` | `glob(pattern)` | Expands wildcard relative to `current().cwd` (or absolute) via `Path.wildcard/1`, sorted. | `[String.t()]` |
-| `table/1` | `table(rows)` | Formats `[map()]` (sorted union of keys as headers + `-+-` separator) or `[list \| tuple \| scalar]` as an aligned plain-ASCII table (`\|` column separator). Empty list returns `""`. | `String.t()` |
+| `table/1,2` | `table(rows, opts \\ [])` | Formats `[map()]` (sorted union of keys as headers + `-+-` separator) or `[list \| tuple \| scalar]` as an aligned plain-ASCII table (`\|` column separator). Optional `:max_col` (default `:infinity`) truncates wide cells with `"..."`. Empty list returns `""`. | `String.t()` |
+| `show/1,2` | `show(data, opts \\ [])` | Prints a clean plain-ASCII view (aligned table for `[map()]` / maps / nested rows, raw text for binaries, one-per-line for scalar lists, `"(empty)"` for `[]` / `%{}`) and returns `data` unchanged while suppressing duplicate REPL/CLI inspect output. `:max_col` defaults to `64` (`:infinity` disables truncation). | `data` |
+
+#### Terse Data-Pipeline Helpers (`Alchemsh.Helpers`)
+
+Designed for concise one-liners while staying 100% composable with `Enum`/`Stream`:
+
+| Helper | Signature | Behavior | Return Shape |
+| --- | --- | --- | --- |
+| `stat/0,1` | `stat()` / `stat(path_or_glob_or_paths)` | Stats files into `%{name, type, size, mtime, mode}` maps (`mtime` formatted `"YYYY-MM-DD HH:MM:SS"`, `mode` 4-digit octal). `stat()` stats `cwd`; a string with `*`, `?`, `[`, or `{` expands via `glob/1`; a single path returns one map; an enumerable of paths (e.g. `ls \| lines \|> stat()`) stats all readable entries (falling back to `File.lstat/1` for symlinks). | `map() \| [map()]` |
+| `where/2,3` | `where(enum, regex_or_fn)` / `where(enum, key, matcher)` | Filters items by regex or 1-arity predicate (2-arity), or filters maps where field `key` (string or atom lookup) matches an exact value, `%Regex{}`, or 1-arity predicate (3-arity). | `[term()]` |
+| `pick/2` | `pick(rows_or_map, keys)` | Keeps only the listed `keys` (string or atom lookup) from a map or every map in a list. | `map() \| [map()]` |
+| `pluck/2` | `pluck(rows, key)` | Extracts column `key` from each map into a flat list (ready for `Enum.sum/1` or `@{list}` splatting). | `[term()]` |
+| `top/2,3` | `top(enum, n)` / `top(enum, n, key_or_fn)` | Sorts descending and takes `n`. Automatically sorts numeric strings (including trailing `%`, e.g. `"12.4"`, `"85%"`) numerically when all extracted values parse as numbers. | `[term()]` |
+| `bottom/2,3` | `bottom(enum, n)` / `bottom(enum, n, key_or_fn)` | Ascending counterpart to `top/2,3`. | `[term()]` |
+| `tally/1,2` | `tally(enum)` / `tally(enum, key)` | Counts frequencies of items (1-arity) or field `key` across maps (2-arity), sorted by `:count` descending. | `[%{value: term(), count: non_neg_integer()}]` |
 
 #### Structured and Binary Parsers (`Alchemsh.Parsers`)
 
@@ -590,6 +605,7 @@ All parser helpers accept either a `binary()` or an `%Alchemsh.Result{}`.
 
 | Helper | Signature | Options and Defaults | Return Shape |
 | --- | --- | --- | --- |
+| `cols/1,2` | `cols(input, opts \\ [])` | Parses headered whitespace-aligned Unix tables (`ps aux`, `df -h`, `docker ps`, `kubectl get pods`) into maps without regex. The final column absorbs remaining spaces (preserving multi-word `COMMAND` values), and two-word trailing headers like `Mounted on` merge automatically. `:headers` (`true` default, `false` for row lists, or custom `[String.t()]`), `:wide` (`true` splits on 2+ spaces for `docker ps` columns, default `false`), `:skip` (leading non-empty lines to skip, default `0`). | `[map()] \| [[String.t()]]` |
 | `hexdump/2` | `hexdump(data, opts \\ [])` | `:limit` (default `512`, or `:infinity`; appends `"... (N more bytes)"` when truncated), `:width` (default `16`, positive integer). Canonical plain-ASCII hex + `\|ascii\|` output. | `String.t()` |
 | `jsonl/1` | `jsonl(input)` | Splits on `\r\n` or `\n`, skips blank lines, decodes each line with `JSON.decode!/1`. | `[term()]` |
 | `csv/2` | `csv(input, opts \\ [])` | RFC-4180 parser (quoted fields, embedded delimiters/newlines, `""` escapes, `\r\n`/`\n`). `:headers` (default `true`; `false` returns list of row lists), `:delimiter` (default `","`). | `[map()] \| [[String.t()]]` |

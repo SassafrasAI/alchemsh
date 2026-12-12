@@ -60,6 +60,7 @@ defmodule Alchemsh.Evaluator do
     ctx = if Keyword.get(opts, :imports, true), do: ensure_imports(ctx), else: ctx
     if String.contains?(source, "Mix."), do: Alchemsh.Deps.ensure_mix_loaded()
     Process.put(:alchemsh_status_touched, false)
+    Process.delete(:alchemsh_shown)
     source = Alchemsh.Preprocessor.expand(source)
 
     case Code.string_to_quoted(source) do
@@ -67,9 +68,12 @@ defmodule Alchemsh.Evaluator do
         case eval_quoted(quoted, ctx) do
           {:ok, value, ctx} ->
             ctx = if Process.get(:alchemsh_status_touched), do: ctx, else: %{ctx | last_status: 0}
+            shown? = match?({:ok, v} when v === value, Process.delete(:alchemsh_shown))
+            ctx = %{ctx | last_shown: shown?}
             {:ok, value, Alchemsh.commit(ctx)}
 
           other ->
+            Process.delete(:alchemsh_shown)
             other
         end
 

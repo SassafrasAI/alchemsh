@@ -1046,111 +1046,104 @@ paths |> Enum.filter(&String.contains?(&1, "local"))
 
 ## 6. Bash-to-alchemsh Rosetta Stone
 
+`alchemsh` ships terse shell-data helpers (`stat`, `cols`, `where`, `pick`, `pluck`, `top`, `bottom`, `tally`, `show`) so common one-liners stay shorter and clearer than Bash/awk/jq -- and whenever you need custom logic, full Elixir (`Enum`, `Stream`, pattern matching, OTP) is right underneath.
+
 | Task | Bash / jq / awk / xargs | `alchemsh` |
 | --- | --- | --- |
 | First 5 lines as data | `ls \| head -n 5` | `ls \| lines \|> Enum.take(5)` |
-| Filter matching lines | `ps aux \| grep beam` | `ps aux \| lines \|> Enum.filter(&String.contains?(&1, "beam"))` |
-| Count matching lines | `ps aux \| grep -c '[b]eam'` | `ps aux \| lines \|> Enum.count(&String.contains?(&1, "beam"))` |
-| Frequency histogram | `git log --format="%an" \| sort \| uniq -c \| sort -rn` | `git log --format="%an" \| lines \|> Enum.frequencies() \|> Enum.sort_by(&elem(&1, 1), :desc)` |
+| Filter matching lines | `ps aux \| grep beam` | `ps aux \| lines \|> where(~r/beam/)` |
+| Count matching lines | `ps aux \| grep -c '[b]eam'` | `ps aux \| lines \|> where(~r/beam/) \|> length()` |
+| Frequency histogram | `git log --format="%an" \| sort \| uniq -c \| sort -rn` | `git log --format="%an" \| lines \|> tally() \|> show()` |
 | Parse JSON field | `jq -r '.name' package.json` | `cat package.json \|> from_json() \|> Map.get("name")` |
-| Filter JSON array to table | `gh repo list ... \| jq ... \| column -t` | `gh repo list --limit 10 --json name,visibility \|> from_json() \|> table() \|> IO.puts()` |
-| Parse JSONL / NDJSON logs | `jq -c 'select(.level=="error")' app.jsonl` | `cat app.jsonl \|> jsonl() \|> Enum.filter(&(&1["level"] == "error"))` |
-| Parse CSV safely (quoted commas) | *(breaks in `awk -F,`, needs Python)* | `cat data.csv \|> csv() \|> table() \|> IO.puts()` |
+| Filter JSON array to table | `gh repo list ... \| jq ... \| column -t` | `gh repo list --limit 10 --json name,visibility \|> from_json() \|> where("visibility", "PUBLIC") \|> show()` |
+| Parse JSONL / NDJSON logs | `jq -c 'select(.level=="error")' app.jsonl` | `cat app.jsonl \|> jsonl() \|> where("level", "error") \|> show()` |
+| Parse CSV safely (quoted commas) | *(breaks in `awk -F,`, needs Python)* | `cat data.csv \|> csv() \|> show()` |
 | Parse `KEY=VALUE` config | `grep ^ID= /etc/os-release \| cut -d= -f2` | `cat /etc/os-release \|> kv() \|> Map.get("ID")` |
-| Extract columns via regex | `ps aux \| awk '{print $1, $2, $3}'` | `ps aux \|> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)\s+(?<cpu>\S+)/) \|> table() \|> IO.puts()` |
-| Find files larger than 1 MB | `find . -type f -size +1M` | `glob("**/*") \|> Enum.filter(&(File.regular?(&1) and File.stat!(&1).size > 1_000_000))` |
+| Top 5 memory processes | `ps aux --sort=-%mem \| head -6` (GNU-only) | `ps aux \|> cols() \|> top(5, "%MEM") \|> pick(["USER", "PID", "%MEM", "COMMAND"]) \|> show()` |
+| Top 5 largest files | `find . -type f -printf '%s %p\n' \| sort -nr \| head -5` | `stat("**/*") \|> where(:type, :regular) \|> top(5, :size) \|> show()` |
 | Lazy early-stop on huge `find` | `find . -name '*.ex' \| head -n 10` | `find . -type f \| stream \|> Stream.filter(&String.ends_with?(&1, ".ex")) \|> Enum.take(10)` |
 | Run across items in parallel | `printf ... \| xargs -P 8 -I {} ...` | `items \|> pmap(&~o(git -C "#{&1}" branch --show-current))` |
 | Retry a flaky command | `for i in 1 2 3; do cmd && break; sleep $i; done` | `retry(3, [backoff: 500], fn -> ~p(curl -sf https://example.com) end)` |
-| Safe filenames with spaces | `find . -name '*.txt' -print0 \| xargs -0 wc -l` | `wc -l @{Path.wildcard("**/*.txt")}` |
+| Safe filenames with spaces | `find . -name '*.txt' -print0 \| xargs -0 wc -l` | `wc -l @{glob("**/*.txt")}` |
 | Prepend + dedup `PATH` | `case ":$PATH:" in ...` | `$PATH = Enum.uniq(["/opt/bin" \| $PATH])` |
 | Cache slow CLI call for 5 min | *(manual `/tmp` file + `mtime` check)* | `memo(:repos, [ttl: 300_000], fn -> ~o(gh repo list --json name) \|> from_json() end)` |
 
 ### Worked Recipes
 
-#### Recipe 1: Top 5 largest Elixir source files by line count (computed in parallel)
+#### Recipe 1: Top 5 largest Elixir source files
 
 ```elixir
-top = glob("lib/**/*.ex") |> pmap(&%{file: Path.basename(&1), lines: File.read!(&1) |> lines() |> length(), bytes: File.stat!(&1).size}) |> Enum.sort_by(&(&1.lines), :desc) |> Enum.take(5)
-=> [
-  %{bytes: 25940, file: "executor.ex", lines: 814},
-  %{bytes: 18720, file: "expand.ex", lines: 619},
-  %{bytes: 16810, file: "proc.ex", lines: 536},
-  %{bytes: 15290, file: "store.ex", lines: 479},
-  %{bytes: 13180, file: "text.ex", lines: 459}
-]
+top_files = stat("lib/**/*.ex") |> top(5, :size) |> pick([:name, :size]) |> show()
+name                     | size
+-------------------------+------
+lib/alchemsh/executor.ex | 25940
+lib/alchemsh/expand.ex   | 18720
+lib/alchemsh/proc.ex     | 16810
+lib/alchemsh/store.ex    | 15290
+lib/alchemsh/text.ex     | 13180
 ```
 
-What you can do with `top`:
+Because `show()` prints the table AND returns the original list, `top_files` (and `v()`) still hold the structured Elixir maps:
 
 ```elixir
-# 1. Print it as a clean table
-top |> table() |> IO.puts()
-bytes | file        | lines
-------+-------------+------
-25940 | executor.ex | 814
-18720 | expand.ex   | 619
-16810 | proc.ex     | 536
-15290 | store.ex    | 479
-13180 | text.ex     | 459
-=> :ok
+# 1. Total bytes across those 5 files
+top_files |> pluck(:size) |> Enum.sum()
+=> 89950
 
-# 2. Sum the lines across those top 5 files
-top |> Enum.map(&(&1.lines)) |> Enum.sum()
-=> 2907
+# 2. Pass the filenames straight into wc -l using @{} list splatting
+wc -l @{pluck(top_files, :name)}
 
 # 3. Write a JSON report directly to disk
-File.write!("/tmp/top5.json", to_json(top))
+File.write!("/tmp/top5.json", to_json(top_files))
 => :ok
 ```
 
-#### Recipe 2: Top 5 CPU-consuming processes from `ps aux`
+#### Recipe 2: Top 5 memory-consuming processes from `ps aux` (zero regex)
 
 ```elixir
-procs = ~o(ps aux) |> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)\s+(?<cpu>\S+)\s+(?<mem>\S+).*?(?<cmd>\S+)$/) |> Enum.sort_by(&(String.to_float(&1["cpu"])), :desc) |> Enum.take(5)
-=> [
-  %{"cmd" => "beam.smp", "cpu" => "4.2", "mem" => "1.1", "pid" => "18421", "user" => "osintowl"},
-  %{"cmd" => "firefox", "cpu" => "2.8", "mem" => "6.4", "pid" => "4210", "user" => "osintowl"},
-  ...
-]
+procs = ps aux |> cols() |> top(5, "%MEM") |> pick(["USER", "PID", "%MEM", "COMMAND"]) |> show()
+%MEM | COMMAND                        | PID   | USER
+-----+--------------------------------+-------+---------
+6.4  | firefox                        | 4210  | osintowl
+1.1  | beam.smp ...                   | 18421 | osintowl
+...
 ```
 
 What you can do with `procs`:
 
 ```elixir
-# 1. Display as an aligned table
-procs |> table() |> IO.puts()
+# 1. Extract just the PIDs (ready for kill -TERM @{pids})
+procs |> pluck("PID")
+=> ["4210", "18421", ...]
 
-# 2. Grab just the PIDs exceeding 2.0% CPU
-procs |> Enum.filter(&(String.to_float(&1["cpu"]) > 2.0)) |> Enum.map(&(&1["pid"]))
-=> ["18421", "4210"]
+# 2. Filter to a specific process name
+ps aux |> cols() |> where("COMMAND", ~r/beam/) |> pick(["PID", "%MEM", "COMMAND"]) |> show()
 
-# 3. Group all processes by user and count them
-~o(ps aux) |> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)\s+/) |> Enum.frequencies_by(&(&1["user"]))
+# 3. Count all processes per user across the whole machine
+ps aux |> cols() |> tally("USER") |> show()
 ```
 
 #### Recipe 3: Parallel git status dashboard across all repos in a workspace
 
 ```elixir
-repos = glob("/var/tank/projects/*") |> Enum.filter(&File.dir?(Path.join(&1, ".git")))
-summary = pmap(repos, fn dir -> %{repo: Path.basename(dir), branch: ~o(git -C "#{dir}" branch --show-current), dirty: ~o(git -C "#{dir}" status --short) |> lines() |> length()} end)
-=> [
-  %{branch: "main", dirty: 0, repo: "alchemsh"},
-  %{branch: "feat/cache", dirty: 3, repo: "api-server"},
-  %{branch: "main", dirty: 1, repo: "dotfiles"}
-]
+repos = glob("/var/tank/projects/*") |> where(&File.dir?(Path.join(&1, ".git")))
+summary = pmap(repos, fn dir -> %{repo: Path.basename(dir), branch: ~o(git -C "#{dir}" branch --show-current), dirty: ~o(git -C "#{dir}" status --short) |> lines() |> length()} end) |> show()
+branch     | dirty | repo
+-----------+-------+-----------
+main       | 0     | alchemsh
+feat/cache | 3     | api-server
+main       | 1     | dotfiles
 ```
 
 What you can do with `summary`:
 
 ```elixir
-# 1. Show only dirty repos in a table
-summary |> Enum.filter(&(&1.dirty > 0)) |> table() |> IO.puts()
+# 1. Show only dirty repos
+summary |> where(:dirty, &(&1 > 0)) |> show()
 branch     | dirty | repo
 -----------+-------+-----------
 feat/cache | 3     | api-server
 main       | 1     | dotfiles
-=> :ok
 
 # 2. Stash the result in session ETS memory so you can pull it back later even after running 50 other commands
 stash(:repo_summary, summary)

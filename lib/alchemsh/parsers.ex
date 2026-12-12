@@ -160,6 +160,81 @@ defmodule Alchemsh.Parsers do
     end
   end
 
+  @doc """
+  Parse whitespace-aligned Unix command tables (such as `ps aux`, `df -h`,
+  `docker ps`, `kubectl get pods`) into a list of string-keyed maps.
+
+  The first non-empty line supplies column names (unless `headers:` is given),
+  and the final column absorbs any remaining spaces (so commands or mount points
+  with spaces stay intact).
+
+  ## Options
+
+    * `:headers` - `true` (default) uses line 1 as headers, `false` returns lists
+      of strings, or a list of header names treats line 1 as data.
+    * `:wide` - when `true`, splits on 2+ spaces (`~r/\\s{2,}/`) so multi-word
+      columns like `CONTAINER ID` and `Up 2 hours` stay together (default `false`).
+    * `:skip` - number of leading non-empty lines to skip before headers (default `0`).
+  """
+  @spec cols(binary() | Result.t(), keyword()) :: [map()] | [[String.t()]]
+  def cols(input, opts \\ []) do
+    wide? = Keyword.get(opts, :wide, false)
+    headers_opt = Keyword.get(opts, :headers, true)
+    skip = Keyword.get(opts, :skip, 0)
+    splitter = if wide?, do: ~r/\s{2,}/, else: ~r/\s+/
+
+    lines =
+      input
+      |> extract_binary()
+      |> String.split(["\r\n", "\n"])
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.drop(skip)
+
+    case {headers_opt, lines} do
+      {_, []} ->
+        []
+
+      {false, data_lines} ->
+        Enum.map(data_lines, &String.split(&1, splitter))
+
+      {custom_headers, data_lines} when is_list(custom_headers) ->
+        col_count = length(custom_headers)
+        Enum.map(data_lines, &split_cols_row(&1, splitter, col_count, custom_headers))
+
+      {true, [header_line | data_lines]} ->
+        raw_headers = String.split(header_line, splitter)
+        headers = maybe_merge_tail_header(raw_headers, data_lines, wide?, splitter)
+        col_count = length(headers)
+        Enum.map(data_lines, &split_cols_row(&1, splitter, col_count, headers))
+    end
+  end
+
+  defp maybe_merge_tail_header(headers, data_lines, false, splitter)
+       when length(headers) >= 3 and data_lines != [] do
+    expected = length(headers)
+
+    max_tokens =
+      data_lines
+      |> Enum.take(25)
+      |> Enum.map(&length(String.split(&1, splitter, parts: expected)))
+      |> Enum.max(fn -> expected end)
+
+    if max_tokens == expected - 1 do
+      {lead, [a, b]} = Enum.split(headers, expected - 2)
+      lead ++ [a <> " " <> b]
+    else
+      headers
+    end
+  end
+
+  defp maybe_merge_tail_header(headers, _data_lines, _wide?, _splitter), do: headers
+
+  defp split_cols_row(line, splitter, col_count, headers) do
+    fields = String.split(line, splitter, parts: col_count)
+    row_to_map(headers, fields)
+  end
+
   # -- Input extraction --
 
   defp extract_binary(%Result{out: nil}), do: ""

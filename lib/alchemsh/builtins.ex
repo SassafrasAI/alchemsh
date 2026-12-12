@@ -463,8 +463,9 @@ defmodule Alchemsh.Builtins do
 
     Elixir runs as Elixir. Programs, pipes, and redirects run as a shell.
     $(cmd) and ~o(cmd) capture stdout. $[cmd] and ~x(cmd) run in the foreground.
-    Helpers: lines/1, from_json/1, to_json/1, table/1, glob/1, v/0, last_result/0,
-             ssh_run/2, ssh_stream/2, ssh_map/2, supervise/2, logs/1, services/0,
+    Helpers: lines/1, from_json/1, to_json/1, table/1, show/1, glob/1, stat/0, stat/1,
+             cols/1, where/2, where/3, pick/2, pluck/2, top/2, top/3, bottom/2, bottom/3, tally/1, tally/2,
+             v/0, last_result/0, ssh_run/2, ssh_stream/2, ssh_map/2, supervise/2, logs/1, services/0,
              on_change/2, attach/1, rpc/4, node_info/0, pmap/2, retry/2,
              memo/2, stash/2, fetch/1, reload/0, hexdump/1, jsonl/1, csv/1, kv/1, regex_table/2.
     """

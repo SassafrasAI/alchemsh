@@ -76,8 +76,8 @@ defmodule Alchemsh.REPL do
 
       {:elixir, value, ctx} ->
         dur = System.monotonic_time(:millisecond) - t0
-        show_elixir(value)
-        ctx = %{ctx | last_duration_ms: dur}
+        unless ctx.last_shown, do: show_elixir(value)
+        ctx = %{ctx | last_duration_ms: dur, last_shown: false}
         ctx = run_hooks(ctx, :postcmd, [text, ctx.last_status, dur])
         loop(ctx, nil, opts)
 

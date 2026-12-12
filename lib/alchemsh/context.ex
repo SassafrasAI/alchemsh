@@ -14,6 +14,7 @@ defmodule Alchemsh.Context do
             last_status: 0,
             last_result: nil,
             last_value: nil,
+            last_shown: false,
             last_duration_ms: 0,
             dir_stack: [],
             history: [],

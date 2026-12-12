@@ -62,6 +62,162 @@ defmodule Alchemsh.Helpers do
   def csv(input, opts \\ []), do: Alchemsh.Parsers.csv(input, opts)
   def kv(input, opts \\ []), do: Alchemsh.Parsers.kv(input, opts)
   def regex_table(input, regex), do: Alchemsh.Parsers.regex_table(input, regex)
+  def cols(input, opts \\ []), do: Alchemsh.Parsers.cols(input, opts)
+
+  # Terse shell-data pipeline helpers
+
+  @doc """
+  Stat files and return clean maps (`%{name, type, size, mtime, mode}`).
+
+  - `stat()` stats all entries in the current directory.
+  - `stat(pattern)` with glob wildcards (`*`, `?`, `[`, `{`) stats all matches.
+  - `stat(path)` stats a single file or directory and returns one map.
+  - `stat(paths)` stats an enumerable of paths (e.g. `ls | lines |> stat()`).
+  """
+  def stat do
+    ctx = Alchemsh.current()
+
+    ctx.cwd
+    |> File.ls!()
+    |> Enum.sort()
+    |> Enum.map(&Path.join(ctx.cwd, &1))
+    |> stat_paths(ctx.cwd)
+  end
+
+  def stat(path) when is_binary(path) do
+    ctx = Alchemsh.current()
+
+    if glob_pattern?(path) do
+      path |> glob() |> stat_paths(ctx.cwd)
+    else
+      full = resolve_path(path, ctx.cwd)
+
+      case stat_one(full, ctx.cwd) do
+        {:ok, row} -> row
+        {:error, reason} -> raise File.Error, reason: reason, action: "read file stats", path: full
+      end
+    end
+  end
+
+  def stat(paths) do
+    ctx = Alchemsh.current()
+    paths |> Enum.map(&resolve_path(&1, ctx.cwd)) |> stat_paths(ctx.cwd)
+  end
+
+  @doc """
+  Filter an enumerable by predicate or regex (2-arity), or filter a list of maps
+  where `key` matches an exact value, regex, or 1-arity predicate (3-arity).
+  """
+  def where(enum, %Regex{} = regex) do
+    Enum.filter(enum, fn item -> not is_nil(item) and Regex.match?(regex, to_string(item)) end)
+  end
+
+  def where(enum, fun) when is_function(fun, 1), do: Enum.filter(enum, fun)
+
+  def where(enum, key, matcher) do
+    Enum.filter(enum, fn
+      row when is_map(row) ->
+        case fetch_field(row, key) do
+          {:ok, val} -> match_field?(val, matcher)
+          :error -> false
+        end
+
+      _ ->
+        false
+    end)
+  end
+
+  @doc """
+  Keep only the requested keys from a map or from every map in a list.
+  """
+  def pick(map, keys) when is_map(map) and is_list(keys) do
+    Enum.reduce(keys, %{}, fn key, acc ->
+      case fetch_field_with_key(map, key) do
+        {:ok, actual_key, val} -> Map.put(acc, actual_key, val)
+        :error -> acc
+      end
+    end)
+  end
+
+  def pick(rows, keys) when is_list(keys) do
+    Enum.map(rows, fn
+      row when is_map(row) -> pick(row, keys)
+      other -> other
+    end)
+  end
+
+  @doc """
+  Extract a single column `key` from a list of maps into a plain list.
+  """
+  def pluck(rows, key) do
+    Enum.map(rows, fn
+      row when is_map(row) ->
+        case fetch_field(row, key) do
+          {:ok, val} -> val
+          :error -> nil
+        end
+
+      other ->
+        other
+    end)
+  end
+
+  @doc """
+  Sort descending (automatically comparing numeric strings like `"12.4"` or
+  `"85%"` numerically) and take the first `n` items.
+  """
+  def top(enum, n) when is_integer(n) and n >= 0 do
+    enum |> sort_smart(& &1, :desc) |> Enum.take(n)
+  end
+
+  def top(enum, n, key_or_fun) when is_integer(n) and n >= 0 do
+    enum |> sort_smart(extractor(key_or_fun), :desc) |> Enum.take(n)
+  end
+
+  @doc """
+  Sort ascending (automatically comparing numeric strings numerically) and take
+  the first `n` items.
+  """
+  def bottom(enum, n) when is_integer(n) and n >= 0 do
+    enum |> sort_smart(& &1, :asc) |> Enum.take(n)
+  end
+
+  def bottom(enum, n, key_or_fun) when is_integer(n) and n >= 0 do
+    enum |> sort_smart(extractor(key_or_fun), :asc) |> Enum.take(n)
+  end
+
+  @doc """
+  Count frequencies of items (1-arity) or of field `key` across maps (2-arity),
+  returning `[%{value: k, count: n}, ...]` sorted by count descending.
+  """
+  def tally(enum) do
+    enum
+    |> Enum.frequencies()
+    |> Enum.map(fn {k, count} -> %{value: k, count: count} end)
+    |> Enum.sort_by(fn %{value: v, count: c} -> {-c, to_string(v)} end)
+  end
+
+  def tally(enum, key) do
+    enum
+    |> pluck(key)
+    |> tally()
+  end
+
+  @doc """
+  Print a clean plain-ASCII view (aligned table for lists of maps or maps, raw
+  text for binaries) and return `data` unchanged so `v()` and bindings keep the
+  structured Elixir value without duplicate REPL inspect noise.
+
+  Options:
+    * `:max_col` - maximum cell width for table rendering (default `64`; pass
+      `:infinity` to disable truncation).
+  """
+  def show(data, opts \\ []) do
+    rendered = render_show(data, opts)
+    if rendered != "", do: IO.puts(rendered)
+    Process.put(:alchemsh_shown, {:ok, data})
+    data
+  end
 
   @doc "Split a string or `Alchemsh.Result` into non-trailing-blank lines."
   def lines(%Result{} = result), do: Result.lines(result)
@@ -93,9 +249,12 @@ defmodule Alchemsh.Helpers do
   end
 
   @doc "Format a list of maps or rows as an aligned plain-ASCII table."
-  def table([]), do: ""
+  def table(rows, opts \\ [])
+  def table([], _opts), do: ""
 
-  def table([%{} | _] = rows) do
+  def table([%{} | _] = rows, opts) do
+    max_col = Keyword.get(opts, :max_col, :infinity)
+
     headers =
       rows
       |> Enum.flat_map(&Map.keys/1)
@@ -106,18 +265,20 @@ defmodule Alchemsh.Helpers do
 
     body =
       Enum.map(rows, fn row ->
-        Enum.map(headers, fn k -> format_cell(Map.get(row, k, "")) end)
+        Enum.map(headers, fn k -> row |> Map.get(k, "") |> format_cell() |> truncate_cell(max_col) end)
       end)
 
     render_table(header_strs, body)
   end
 
-  def table(rows) when is_list(rows) do
+  def table(rows, opts) when is_list(rows) do
+    max_col = Keyword.get(opts, :max_col, :infinity)
+
     body =
       Enum.map(rows, fn
-        row when is_list(row) -> Enum.map(row, &format_cell/1)
-        row when is_tuple(row) -> row |> Tuple.to_list() |> Enum.map(&format_cell/1)
-        other -> [format_cell(other)]
+        row when is_list(row) -> Enum.map(row, &(format_cell(&1) |> truncate_cell(max_col)))
+        row when is_tuple(row) -> row |> Tuple.to_list() |> Enum.map(&(format_cell(&1) |> truncate_cell(max_col)))
+        other -> [other |> format_cell() |> truncate_cell(max_col)]
       end)
 
     render_table(nil, body)
@@ -158,4 +319,208 @@ defmodule Alchemsh.Helpers do
   defp format_cell(v) when is_binary(v), do: v
   defp format_cell(v) when is_number(v) or is_atom(v), do: to_string(v)
   defp format_cell(v), do: inspect(v)
+
+  # -- Private helpers for stat/where/pick/pluck/top/bottom/show --
+
+  defp glob_pattern?(path) do
+    String.contains?(path, ["*", "?", "[", "{"])
+  end
+
+  defp resolve_path(path, cwd) do
+    if Path.type(path) == :absolute, do: path, else: Path.join(cwd, path)
+  end
+
+  defp stat_paths(paths, cwd) do
+    Enum.flat_map(paths, fn full ->
+      case stat_one(full, cwd) do
+        {:ok, row} -> [row]
+        {:error, _} -> []
+      end
+    end)
+  end
+
+  defp stat_one(full, cwd) do
+    stat_res =
+      case File.stat(full) do
+        {:ok, info} -> {:ok, info}
+        {:error, _} -> File.lstat(full)
+      end
+
+    case stat_res do
+      {:ok, %File.Stat{} = s} ->
+        rel = Path.relative_to(full, cwd)
+
+        {:ok,
+         %{
+           name: rel,
+           type: s.type,
+           size: s.size,
+           mtime: format_mtime(s.mtime),
+           mode: format_mode(s.mode)
+         }}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp format_mtime({{y, m, d}, {hh, mm, ss}}) do
+    "#{pad4(y)}-#{pad2(m)}-#{pad2(d)} #{pad2(hh)}:#{pad2(mm)}:#{pad2(ss)}"
+  end
+
+  defp format_mtime(other), do: inspect(other)
+
+  defp format_mode(mode) when is_integer(mode) do
+    mode
+    |> Bitwise.band(0o7777)
+    |> Integer.to_string(8)
+    |> String.pad_leading(4, "0")
+  end
+
+  defp format_mode(_), do: ""
+
+  defp pad2(n), do: n |> Integer.to_string() |> String.pad_leading(2, "0")
+  defp pad4(n), do: n |> Integer.to_string() |> String.pad_leading(4, "0")
+
+  defp fetch_field(map, key) do
+    case fetch_field_with_key(map, key) do
+      {:ok, _k, val} -> {:ok, val}
+      :error -> :error
+    end
+  end
+
+  defp fetch_field_with_key(map, key) do
+    case Map.fetch(map, key) do
+      {:ok, val} ->
+        {:ok, key, val}
+
+      :error when is_atom(key) ->
+        str = Atom.to_string(key)
+
+        case Map.fetch(map, str) do
+          {:ok, val} -> {:ok, str, val}
+          :error -> :error
+        end
+
+      :error when is_binary(key) ->
+        try do
+          atom = String.to_existing_atom(key)
+
+          case Map.fetch(map, atom) do
+            {:ok, val} -> {:ok, atom, val}
+            :error -> :error
+          end
+        rescue
+          ArgumentError -> :error
+        end
+
+      :error ->
+        :error
+    end
+  end
+
+  defp match_field?(val, %Regex{} = regex) do
+    not is_nil(val) and Regex.match?(regex, to_string(val))
+  end
+
+  defp match_field?(val, fun) when is_function(fun, 1), do: !!fun.(val)
+  defp match_field?(val, expected), do: val == expected
+
+  defp extractor(fun) when is_function(fun, 1), do: fun
+
+  defp extractor(key) do
+    fn
+      row when is_map(row) ->
+        case fetch_field(row, key) do
+          {:ok, val} -> val
+          :error -> nil
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp sort_smart(enum, key_fn, dir) do
+    items = Enum.to_list(enum)
+    pairs = Enum.map(items, fn item -> {item, key_fn.(item)} end)
+    parsed = Enum.map(pairs, fn {item, raw} -> {item, raw, parse_sortable_number(raw)} end)
+
+    numeric? =
+      parsed != [] and
+        Enum.all?(parsed, fn
+          {_item, _raw, {:ok, _}} -> true
+          _ -> false
+        end)
+
+    sorter = if dir == :desc, do: :desc, else: :asc
+
+    if numeric? do
+      parsed
+      |> Enum.sort_by(fn {_item, _raw, {:ok, num}} -> num end, sorter)
+      |> Enum.map(&elem(&1, 0))
+    else
+      pairs
+      |> Enum.sort_by(fn {_item, raw} -> raw end, sorter)
+      |> Enum.map(&elem(&1, 0))
+    end
+  end
+
+  defp parse_sortable_number(n) when is_number(n), do: {:ok, n * 1.0}
+
+  defp parse_sortable_number(bin) when is_binary(bin) do
+    trimmed = bin |> String.trim() |> String.trim_trailing("%")
+
+    case Float.parse(trimmed) do
+      {num, ""} -> {:ok, num}
+      _ -> :error
+    end
+  end
+
+  defp parse_sortable_number(_), do: :error
+
+  defp truncate_cell(str, :infinity), do: str
+
+  defp truncate_cell(str, max) when is_integer(max) and max > 3 do
+    if String.length(str) > max do
+      String.slice(str, 0, max - 3) <> "..."
+    else
+      str
+    end
+  end
+
+  defp truncate_cell(str, _), do: str
+
+  defp render_show([], _opts), do: "(empty)"
+
+  defp render_show([%{} | _] = rows, opts) do
+    table(rows, max_col: Keyword.get(opts, :max_col, 64))
+  end
+
+  defp render_show(%Result{out: out}, _opts) when is_binary(out), do: String.trim_trailing(out, "\n")
+  defp render_show(%Result{}, _opts), do: ""
+
+  defp render_show(map, opts) when is_map(map) and not is_struct(map) do
+    if map_size(map) == 0 do
+      "(empty)"
+    else
+      map
+      |> Map.to_list()
+      |> Enum.sort_by(fn {k, _} -> to_string(k) end)
+      |> Enum.map(fn {k, v} -> %{key: k, value: v} end)
+      |> table(max_col: Keyword.get(opts, :max_col, 64))
+    end
+  end
+
+  defp render_show(bin, _opts) when is_binary(bin), do: String.trim_trailing(bin, "\n")
+
+  defp render_show([first | _] = rows, opts) when is_list(first) or is_tuple(first) do
+    table(rows, max_col: Keyword.get(opts, :max_col, 64))
+  end
+
+  defp render_show(rows, _opts) when is_list(rows) do
+    Enum.map_join(rows, "\n", &format_cell/1)
+  end
+
+  defp render_show(other, _opts), do: inspect(other, pretty: true, limit: 50)
 end

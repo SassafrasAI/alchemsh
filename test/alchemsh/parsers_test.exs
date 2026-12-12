@@ -207,4 +207,69 @@ defmodule Alchemsh.ParsersTest do
       assert Parsers.regex_table(%Result{out: nil}, regex) == []
     end
   end
+
+  describe "cols/2" do
+    test "parses ps-style tables preserving spaces in the final column" do
+      input = """
+      USER       PID %CPU %MEM COMMAND
+      root         1  0.0  0.1 /sbin/init --splash
+      alice      420 12.5  3.4 python3 -m http.server 8000
+      """
+
+      assert Parsers.cols(input) == [
+               %{
+                 "USER" => "root",
+                 "PID" => "1",
+                 "%CPU" => "0.0",
+                 "%MEM" => "0.1",
+                 "COMMAND" => "/sbin/init --splash"
+               },
+               %{
+                 "USER" => "alice",
+                 "PID" => "420",
+                 "%CPU" => "12.5",
+                 "%MEM" => "3.4",
+                 "COMMAND" => "python3 -m http.server 8000"
+               }
+             ]
+    end
+
+    test "merges two-word trailing header like Mounted on" do
+      input = """
+      Filesystem  Size  Used Avail Use% Mounted on
+      /dev/sda1   100G   40G   60G  40% /
+      tmpfs        16G    1G   15G   6% /tmp
+      """
+
+      rows = Parsers.cols(input)
+      assert length(rows) == 2
+      assert hd(rows)["Mounted on"] == "/"
+      assert hd(rows)["Use%"] == "40%"
+    end
+
+    test "supports wide: true, custom headers, and headers: false" do
+      docker = """
+      CONTAINER ID   IMAGE          STATUS         NAMES
+      abc123         postgres:16    Up 2 hours     db_main
+      """
+
+      assert Parsers.cols(docker, wide: true) == [
+               %{
+                 "CONTAINER ID" => "abc123",
+                 "IMAGE" => "postgres:16",
+                 "STATUS" => "Up 2 hours",
+                 "NAMES" => "db_main"
+               }
+             ]
+
+      raw = "alice 100\nbob 200\n"
+      assert Parsers.cols(raw, headers: ["user", "score"]) == [
+               %{"user" => "alice", "score" => "100"},
+               %{"user" => "bob", "score" => "200"}
+             ]
+
+      assert Parsers.cols(raw, headers: false) == [["alice", "100"], ["bob", "200"]]
+      assert Parsers.cols("") == []
+    end
+  end
 end

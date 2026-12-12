@@ -71,8 +71,8 @@ defmodule Alchemsh.Engine do
         {:error, "interrupted", ctx}
 
       {:elixir, value, ctx} ->
-        if opts[:print], do: print_value(value)
-        consume(rest, ctx, nil, {:elixir, value}, opts)
+        if opts[:print] and not ctx.last_shown, do: print_value(value)
+        consume(rest, %{ctx | last_shown: false}, nil, {:elixir, value}, opts)
 
       {:shell, result, ctx} ->
         if opts[:print], do: print_shell(result)
