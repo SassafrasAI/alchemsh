@@ -82,13 +82,26 @@ defmodule Alchemsh.Highlight do
     scan_shell(tail, false, ctx, [@yellow <> str <> @reset | acc])
   end
 
+  defp scan_shell(<<"|>", rest::binary>>, _cmd_pos, _ctx, acc) do
+    # Everything after `|>` is Elixir
+    Enum.reverse([highlight_elixir(rest), @magenta <> "|>" <> @reset | acc])
+  end
+
   defp scan_shell(<<op::binary-size(2), rest::binary>>, _cmd_pos, ctx, acc)
-       when op in ["&&", "||", "|>"] do
+       when op in ["&&", "||"] do
     scan_shell(rest, true, ctx, [@magenta <> op <> @reset | acc])
   end
 
-  defp scan_shell(<<op, rest::binary>>, _cmd_pos, ctx, acc) when op in [?|, ?;] do
-    scan_shell(rest, true, ctx, [@magenta <> <<op>> <> @reset | acc])
+  defp scan_shell(<<"|", rest::binary>>, _cmd_pos, ctx, acc) do
+    if Alchemsh.Parser.elixir_stage?(rest) do
+      Enum.reverse([highlight_elixir(rest), @magenta <> "|" <> @reset | acc])
+    else
+      scan_shell(rest, true, ctx, [@magenta <> "|" <> @reset | acc])
+    end
+  end
+
+  defp scan_shell(<<";", rest::binary>>, _cmd_pos, ctx, acc) do
+    scan_shell(rest, true, ctx, [@magenta <> ";" <> @reset | acc])
   end
 
   defp scan_shell(<<redir::binary-size(4), rest::binary>>, _cmd_pos, ctx, acc)
@@ -134,7 +147,8 @@ defmodule Alchemsh.Highlight do
 
       cmd_pos ->
         valid =
-          Which.builtin?(word) or Map.has_key?(ctx.aliases, word) or
+          word in ["input", "lines", "stream"] or
+            Which.builtin?(word) or Map.has_key?(ctx.aliases, word) or
             Map.has_key?(ctx.abbrevs, word) or Which.find(word, ctx) != nil or
             (ctx.config.auto_cd and Which.directory?(word, ctx))
 

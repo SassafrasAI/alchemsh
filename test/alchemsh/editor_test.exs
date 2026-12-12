@@ -140,6 +140,10 @@ defmodule Alchemsh.EditorTest do
 
     {:elixir, hl_ex} = Alchemsh.Highlight.highlight("Enum.map([1, 2], &(&1 + 1))", ctx)
     assert Regex.replace(~r/\e\[[0-9;]*m/, hl_ex, "") == "Enum.map([1, 2], &(&1 + 1))"
+
+    # `lines` after `|` should not be highlighted in red as an unknown command
+    {:shell, hl_pipe} = Alchemsh.Highlight.highlight("ls | lines |> Enum.take(3)", ctx)
+    refute hl_pipe =~ IO.ANSI.red()
   end
 
   test "context-aware completion for git, mix, env vars, cd dirs, flags, and map keys" do

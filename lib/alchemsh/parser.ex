@@ -132,10 +132,12 @@ defmodule Alchemsh.Parser do
 
     cond do
       s == "" -> false
+      s in ["input", "lines", "stream"] -> true
       String.starts_with?(s, "&") -> true
       String.starts_with?(s, "fn ") or String.starts_with?(s, "fn(") -> true
       String.contains?(Alchemsh.Text.strip_quoted(s), "|>") -> true
       String.match?(s, ~r/^[A-Z][\w]*(\.[A-Z\w]+)*\./) -> true
+      String.match?(s, ~r/^[a-z_][\w]*\s*\(/) -> true
       true -> false
     end
   end
