@@ -67,6 +67,7 @@ echo hi > out.txt
 
 ## Interactive Editor and Completion
 
+- **Starship prompt support**: auto-detects `starship` on `PATH` (passing exit status, duration, jobs, terminal width, path, and Vi keymap). Toggle with `set starship on|off|auto`, `Alchemsh.config(starship: false)`, or `ALCHEMSH_STARSHIP=0`.
 - **Live syntax highlighting** with color-coded shell vs. Elixir prompt marker (`> `).
 - **Fish-style autosuggestions** from history (`Right`/`End` accepts full suggestion, `Ctrl-Right`/`Alt-F` accepts one word).
 - **Reverse incremental history search** (`Ctrl-R`).
@@ -95,7 +96,7 @@ Startup files (skipped with `--no-rc`):
 Available configuration functions inside `init.exs` or plugins:
 
 ```elixir
-Alchemsh.config(auto_cd: true, highlight: true, autosuggest: true, git_dirty: true, vi_mode: false)
+Alchemsh.config(auto_cd: true, starship: :auto, highlight: true, autosuggest: true, git_dirty: true, vi_mode: false)
 Alchemsh.abbr("gs", "git status")
 Alchemsh.alias("ll", "ls -la")
 Alchemsh.prompt(fn ctx -> "#{ctx.cwd} [#{ctx.last_status}]" end)

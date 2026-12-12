@@ -19,10 +19,20 @@ defmodule Alchemsh.REPL do
   defp loop(ctx, pending, opts) do
     ctx = Alchemsh.Proc.reap(ctx)
     ctx = if pending == nil, do: run_hooks(ctx, :precmd, []), else: ctx
-    prompt = if pending, do: "... ", else: Prompt.mark()
-    if pending == nil, do: IO.puts(Prompt.info(ctx))
 
-    case Reader.read(prompt, ctx) do
+    {prompt, read_opts} =
+      if pending == nil do
+        rendered = Prompt.render(ctx)
+        if rendered.header != nil, do: IO.write(rendered.header <> "\n")
+
+        {rendered.prompt,
+         [styled_prompt: rendered.styled, continuation: rendered.continuation, header: rendered.header]}
+      else
+        cont = Process.get(:alchemsh_starship_cont) || "... "
+        {cont, [styled_prompt: Prompt.starship_enabled?(ctx), continuation: cont, header: nil]}
+      end
+
+    case Reader.read(prompt, ctx, read_opts) do
       {:eof, ctx} ->
         System.halt(ctx.last_status || 0)
 

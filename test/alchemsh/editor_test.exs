@@ -221,4 +221,17 @@ defmodule Alchemsh.EditorTest do
     assert state.mode == :insert
     assert {:submit, "ok"} = Editor.handle(state, :enter)
   end
+
+  test "prompt strips ANSI and splits multi-line starship output accurately" do
+    sample = "\n\e[1;36malchemsh\e[0m \e[3;36mmain\e[0m \e[1;36m>\e[0m "
+    {header, prompt} = Alchemsh.Prompt.split_starship_output(sample)
+    assert header == ""
+    assert Alchemsh.Prompt.strip_ansi(prompt) == "alchemsh main > "
+    assert Alchemsh.Prompt.visible_width(prompt) == 16
+
+    two_line = "\e[1;34m~/proj\e[0m (main)\n\e[1;32m>\e[0m "
+    {h2, p2} = Alchemsh.Prompt.split_starship_output(two_line)
+    assert Alchemsh.Prompt.strip_ansi(h2) == "~/proj (main)"
+    assert Alchemsh.Prompt.visible_width(p2) == 2
+  end
 end

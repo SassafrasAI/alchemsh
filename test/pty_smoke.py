@@ -23,11 +23,13 @@ def main():
     master, slave = pty.openpty()
     set_winsize(master, 24, 80)
 
+    env = dict(os.environ, ALCHEMSH_STARSHIP="0")
     proc = subprocess.Popen(
         [BIN, "--no-rc"],
         stdin=slave,
         stdout=slave,
         stderr=slave,
+        env=env,
         close_fds=True,
         start_new_session=True,
     )
@@ -157,6 +159,68 @@ def main():
         rc = proc.wait(timeout=5.0)
         assert rc == 0, f"expected exit 0, got {rc}"
         print("[OK] clean exit 0")
+    finally:
+        os.close(master)
+        if proc.poll() is None:
+            proc.kill()
+
+    test_starship()
+
+
+def test_starship():
+    import shutil
+
+    if not shutil.which("starship"):
+        print("[SKIP] starship not installed")
+        return
+
+    master, slave = pty.openpty()
+    set_winsize(master, 24, 100)
+    env = dict(os.environ, TERM="xterm-256color")
+    env.pop("ALCHEMSH_STARSHIP", None)
+
+    proc = subprocess.Popen(
+        [BIN, "--no-rc"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        cwd=ROOT,
+        env=env,
+        close_fds=True,
+        start_new_session=True,
+    )
+    os.close(slave)
+
+    def read_until(needle, timeout=6.0):
+        buf = b""
+        end = time.time() + timeout
+        while time.time() < end:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if r:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                if needle in buf:
+                    return buf
+        raise AssertionError(
+            f"Starship test timed out waiting for {needle!r}; got:\n{buf.decode('utf-8', 'replace')}"
+        )
+
+    try:
+        boot = read_until(b"alchemsh", timeout=8.0)
+        assert b"\\[" not in boot, f"raw bash escape wrappers leaked: {boot!r}"
+        os.write(master, b"echo starship_ok\r")
+        read_until(b"starship_ok", timeout=5.0)
+        os.write(master, b"\x0c")
+        read_until(b"\x1b[2J\x1b[H", timeout=5.0)
+        os.write(master, b"exit 0\r")
+        rc = proc.wait(timeout=5.0)
+        assert rc == 0, f"expected exit 0, got {rc}"
+        print("[OK] starship prompt + Ctrl-L in PTY")
     finally:
         os.close(master)
         if proc.poll() is None:

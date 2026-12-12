@@ -28,7 +28,8 @@ defmodule Alchemsh.Context do
               highlight: true,
               autosuggest: true,
               git_dirty: true,
-              vi_mode: false
+              vi_mode: false,
+              starship: :auto
             }
 
   @type t :: %__MODULE__{}

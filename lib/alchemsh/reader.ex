@@ -12,9 +12,9 @@ defmodule Alchemsh.Reader do
   @bracketed_paste_off "\e[?2004l"
   @escape_timeout_ms 40
 
-  def read(prompt, ctx) do
+  def read(prompt, ctx, opts \\ []) do
     if Proc.tty?() and tty_path() do
-      raw_read(prompt, ctx)
+      raw_read(prompt, ctx, opts)
     else
       cooked(prompt, ctx)
     end
@@ -28,8 +28,11 @@ defmodule Alchemsh.Reader do
     end
   end
 
-  defp raw_read(prompt, ctx) do
+  defp raw_read(prompt, ctx, opts) do
     vi = Map.get(ctx.config, :vi_mode, false)
+    styled_prompt = Keyword.get(opts, :styled_prompt, false)
+    cont_prompt = Keyword.get(opts, :continuation, "... ")
+    header = Keyword.get(opts, :header, nil)
 
     case Proc.open_tty_stream() do
       {:ok, sock, {_rows, cols}} ->
@@ -37,7 +40,17 @@ defmodule Alchemsh.Reader do
 
         try do
           state = Editor.new(ctx.history, vi_mode: vi)
-          view = %{rows: 1, cursor_row: 0, cols: cols, pasting: false}
+
+          view = %{
+            rows: 1,
+            cursor_row: 0,
+            cols: cols,
+            pasting: false,
+            styled_prompt: styled_prompt,
+            continuation: cont_prompt,
+            header: header
+          }
+
           view = redraw(prompt, state, view, ctx)
           stream_loop(sock, prompt, state, ctx, "", view)
         after
@@ -46,11 +59,11 @@ defmodule Alchemsh.Reader do
         end
 
       :error ->
-        fallback_raw_read(prompt, ctx, vi)
+        fallback_raw_read(prompt, ctx, vi, styled_prompt, cont_prompt, header)
     end
   end
 
-  defp fallback_raw_read(prompt, ctx, vi) do
+  defp fallback_raw_read(prompt, ctx, vi, styled_prompt, cont_prompt, header) do
     case stty_save() do
       nil ->
         cooked(prompt, ctx)
@@ -67,7 +80,17 @@ defmodule Alchemsh.Reader do
             dev ->
               {_rows, cols} = Proc.winsize()
               state = Editor.new(ctx.history, vi_mode: vi)
-              view = %{rows: 1, cursor_row: 0, cols: cols, pasting: false}
+
+              view = %{
+                rows: 1,
+                cursor_row: 0,
+                cols: cols,
+                pasting: false,
+                styled_prompt: styled_prompt,
+                continuation: cont_prompt,
+                header: header
+              }
+
               view = redraw(prompt, state, view, ctx)
               result = file_loop(dev, prompt, state, ctx, "", view)
               close_port(dev)
@@ -150,7 +173,15 @@ defmodule Alchemsh.Reader do
 
   defp apply_actions([:clear | rest], source, prompt, state, ctx, pending, view) do
     {_rows, cols} = Proc.winsize()
-    IO.write(["\e[2J\e[H", Prompt.info(ctx), "\n"])
+
+    header_out =
+      cond do
+        view.header == nil -> ""
+        view.header == "" -> ""
+        true -> String.trim_leading(view.header, "\n") <> "\n"
+      end
+
+    IO.write(["\e[2J\e[H", header_out])
     view = %{view | rows: 1, cursor_row: 0, cols: cols}
     apply_actions(rest, source, prompt, state, ctx, pending, view)
   end
@@ -234,13 +265,29 @@ defmodule Alchemsh.Reader do
               ""
             end
 
-          {eff_prompt, Prompt.styled_mark(eff_prompt, mode), state.buffer, hl, state.cursor, sugg}
+          styled_p =
+            if view.styled_prompt do
+              eff_prompt
+            else
+              Prompt.styled_mark(eff_prompt, mode)
+            end
+
+          {eff_prompt, styled_p, state.buffer, hl, state.cursor, sugg}
       end
 
     up = if view.cursor_row > 0, do: "\e[#{view.cursor_row}A", else: ""
 
     {rendered_text, buf_rows, cursor_row, cursor_col} =
-      layout(display_prompt, styled_prompt, display_buf, rendered_buf, cursor_pos, cols, ghost)
+      layout(
+        display_prompt,
+        styled_prompt,
+        view.continuation,
+        display_buf,
+        rendered_buf,
+        cursor_pos,
+        cols,
+        ghost
+      )
 
     {menu_block, menu_rows} =
       case state.menu do
@@ -270,10 +317,9 @@ defmodule Alchemsh.Reader do
     %{view | rows: total_rows, cursor_row: cursor_row}
   end
 
-  defp layout(plain_prompt, styled_prompt, plain_buf, styled_buf, cursor_pos, cols, ghost) do
+  defp layout(plain_prompt, styled_prompt, cont_prompt, plain_buf, styled_buf, cursor_pos, cols, ghost) do
     plain_lines = String.split(plain_buf, "\n")
     styled_lines = String.split(styled_buf, "\n")
-    cont_prompt = "... "
     last_idx = length(plain_lines) - 1
 
     {rendered_lines, total_rows, _char_offset, cursor_row, cursor_col} =
@@ -282,15 +328,15 @@ defmodule Alchemsh.Reader do
       |> Enum.with_index()
       |> Enum.reduce({[], 0, 0, 0, 0}, fn {{p_line, s_line}, idx},
                                           {acc, row_acc, offset, c_row, c_col} ->
-        p_plain = if idx == 0, do: plain_prompt, else: cont_prompt
         p_styled = if idx == 0, do: styled_prompt, else: cont_prompt
+        p_width = if idx == 0, do: Prompt.visible_width(plain_prompt), else: Prompt.visible_width(cont_prompt)
         line_len = String.length(p_line)
-        full_len = String.length(p_plain) + line_len
+        full_len = p_width + line_len
         rows_for_line = div(max(full_len - 1, 0), cols) + 1
 
         {c_row, c_col} =
           if cursor_pos >= offset and cursor_pos <= offset + line_len do
-            abs_col = String.length(p_plain) + (cursor_pos - offset)
+            abs_col = p_width + (cursor_pos - offset)
             {row_acc + div(abs_col, cols), rem(abs_col, cols)}
           else
             {c_row, c_col}

@@ -356,18 +356,47 @@ defmodule Alchemsh.Builtins do
   end
 
   defp set_cmd([], ctx) do
-    flag = if ctx.config.auto_cd, do: "on", else: "off"
-    ok("auto_cd #{flag}\n", ctx)
+    lines = [
+      "auto_cd #{on_off(ctx.config.auto_cd)}",
+      "starship #{format_starship(Map.get(ctx.config, :starship, :auto))}",
+      "vi_mode #{on_off(Map.get(ctx.config, :vi_mode, false))}",
+      "highlight #{on_off(Map.get(ctx.config, :highlight, true))}",
+      "autosuggest #{on_off(Map.get(ctx.config, :autosuggest, true))}"
+    ]
+
+    ok(Enum.join(lines, "\n") <> "\n", ctx)
   end
 
-  defp set_cmd(["auto_cd", flag], ctx) when flag in ~w(on off true false) do
+  defp set_cmd(["starship", "auto"], ctx) do
+    {:ok, %Result{}, %{ctx | config: Map.put(ctx.config, :starship, :auto)}}
+  end
+
+  defp set_cmd(["starship", flag], ctx) when flag in ~w(on off true false) do
     enabled = flag in ~w(on true)
-    {:ok, %Result{}, %{ctx | config: Map.put(ctx.config, :auto_cd, enabled)}}
+    {:ok, %Result{}, %{ctx | config: Map.put(ctx.config, :starship, enabled)}}
+  end
+
+  defp set_cmd([key, flag], ctx)
+       when key in ~w(auto_cd vi_mode highlight autosuggest git_dirty) and
+              flag in ~w(on off true false) do
+    enabled = flag in ~w(on true)
+    {:ok, %Result{}, %{ctx | config: Map.put(ctx.config, String.to_atom(key), enabled)}}
   end
 
   defp set_cmd(_args, ctx) do
-    {:ok, %Result{status: 1, out: "set: usage: set auto_cd on|off\n"}, ctx}
+    {:ok,
+     %Result{
+       status: 1,
+       out: "set: usage: set auto_cd|starship|vi_mode|highlight|autosuggest on|off|auto\n"
+     }, ctx}
   end
+
+  defp on_off(true), do: "on"
+  defp on_off(_), do: "off"
+
+  defp format_starship(:auto), do: "auto"
+  defp format_starship(true), do: "on"
+  defp format_starship(_), do: "off"
 
   defp command([], ctx, _opts) do
     {:ok, %Result{status: 1, out: "command: usage: command name [args]\n"}, ctx}
