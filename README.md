@@ -1,147 +1,114 @@
 # alchemsh
 
-`alchemsh` is an interactive Unix shell whose language is Elixir. A line that is Elixir runs as Elixir. A line that names a program, a builtin, or a pipeline runs that program. The two share a directory, an environment, and the values you bind.
+`alchemsh` is an interactive Unix shell whose language is Elixir. A line that is Elixir runs as Elixir. A line that names a program, a builtin, or a pipeline runs that program. Both share a directory, environment, variable bindings, and structured history.
 
-It is the same idea as [xonsh](https://xon.sh), which is a Python shell, applied to Elixir. [Toolshed](https://github.com/elixir-toolshed/toolshed) only adds helpers such as `cmd/1` inside IEx. `alchemsh` is the shell: pipes, redirects, the environment, and programs that take the terminal.
+It applies the `xonsh` hybrid shell model to Elixir and the BEAM, with zero Hex dependencies.
 
-## Install
+## Build and Install
 
-Elixir 1.15 or newer. Unix. No Hex dependencies.
+Requirements: Elixir 1.18+ (for stdlib `JSON`), Unix, `gcc`.
 
 ```sh
-mix escript.build
-gcc -O2 -o priv/alchemsh_exec c_src/alchemsh_exec.c
+make build
 bin/alchemsh
 ```
 
-`bin/alchemsh` is the terminal entry point. It stays in the session that owns the tty and starts the Erlang VM as its child, so Ctrl-C and Ctrl-Z reach the program you launched. Running the escript directly still evaluates lines, and stdout is captured instead of being lent to the program.
+To install into `~/.local/bin/alchemsh`:
 
-`mix escript.install` works after `mix escript.build` if you want the escript on `PATH`. A startup file `~/.alchemsh.exs` is evaluated as Elixir when the shell starts. Skip it with `--no-rc`.
+```sh
+make install
+```
+
+Non-interactive and login-shell flags:
 
 ```sh
 alchemsh -c 'echo hi'
 alchemsh script.exs
+alchemsh -l
+alchemsh --no-rc
+alchemsh --version
 ```
 
-If stdin is not a terminal, `alchemsh` reads it as a script. `-i` forces the prompt.
+## Language and Interop
 
-`bin/alchemsh` compiles `c_src/alchemsh_exec.c` with `gcc` into `~/.cache/alchemsh` when `priv/alchemsh_exec` is missing. Without `gcc`, or without a terminal, commands still run and their stdout is captured.
-
-## Language
-
-Elixir stays Elixir when the names are Elixir names:
+Elixir runs as Elixir when names are Elixir names:
 
 ```elixir
 x = 40 + 2
 import Enum, only: [map: 2]
 map([1, 2], &(&1 * 2))
-String.upcase("hi")
+v()
 ```
 
-Programs look like they do in a normal shell. The choice is made before anything runs, from the parsed line plus the current binding, imports, aliases, and `PATH`.
+Programs run like a standard shell (with direct `execve` for simple commands):
 
 ```sh
-echo hello
-ls -la
-git status
+ls --all
+git commit -m "at the end"
+echo a; echo b
+echo {a,b}.ex
+echo {01..05}
+echo ${FOO:-default}
+echo ${#HOME}
+tr a-z A-Z <<< "hello"
 echo hello | tr a-z A-Z
-echo a && echo b
 echo hi > out.txt
-echo hi >> out.txt
-cat < out.txt
-false || echo yes
 ```
 
-`ls -la` is a call Elixir can parse, but `ls` is a program and `-la` is a flag, so it runs `ls`. `length([1, 2])` is Elixir because `length/1` is imported. A bare name you have bound (`x = 1`, then `x`) stays Elixir. Force the program with `$[ls]`.
+### Elixir and Shell in One Line
 
-`true` and `false` alone are the Elixir atoms. `false && echo hi` is the shell, and the shell `false` returns status 1.
+- `$(cmd)` and `` `cmd` `` capture stdout and strip trailing newlines.
+- `$[cmd]` runs in the foreground and returns `nil`.
+- `#{expr}` interpolates an Elixir expression into a shell word; `@{expr}` splats a list into separate arguments.
+- `echo hi |> String.trim() |> String.upcase()` captures `echo` and pipes into Elixir.
+- `yes y | stream |> Enum.take(5)` streams lines lazily from a subprocess port and closes the pipe immediately when downstream halts.
+- `echo hi | String.trim(input)` and `ls | lines |> Enum.take(5)` bind `input` and `lines`.
+- Auto-imported helpers: `lines/1`, `from_json/1`, `to_json/1`, `table/1`, `glob/1`, `v/0`, `last_result/0`, plus sigils `~o(cmd)`, `~x(cmd)`, `~p(cmd)`.
 
-A directory name changes to that directory when `auto_cd` is on (the default). `set auto_cd off` disables it.
+## Interactive Editor and Completion
 
-### Elixir and programs in one line
+- **Live syntax highlighting** with color-coded shell vs. Elixir prompt marker (`> `).
+- **Fish-style autosuggestions** from history (`Right`/`End` accepts full suggestion, `Ctrl-Right`/`Alt-F` accepts one word).
+- **Reverse incremental history search** (`Ctrl-R`).
+- **Multi-line editing & bracketed paste** (`Alt-Enter`/`Shift-Enter` inserts a newline; `Up`/`Down` navigates lines before walking history; `Ctrl-C` cancels multi-line input and interrupts runaway Elixir evaluations).
+- **Live `SIGWINCH` resize redraw** and full terminal job control (`Ctrl-Z`, `jobs`, `fg`, `bg`, `disown`).
+- **Context-aware tab completion**: cached `$PATH` commands, commands after `|`/`&&`/`||`/`;`, `git` subcommands and branches/tags, `mix` tasks, `ssh` hosts, `cd` directories only, `$VAR`/`${VAR}`, `--help` flags, Elixir modules/functions, and bound map/struct keys (`ctx.<Tab>`).
 
-`$(cmd)` and `` `cmd` `` capture stdout and strip trailing newlines. `$[cmd]` runs in the foreground and returns `nil`. Inside Elixir, `$NAME` reads the environment and `$NAME = value` writes it.
+## Builtins and History
+
+Builtins: `cd`, `pwd`, `pushd`, `popd`, `dirs`, `z`, `export`, `unset`, `alias`, `unalias`, `abbr`, `unabbr`, `history`, `jobs`, `fg`, `bg`, `disown`, `exit`, `quit`, `which`, `type`, `source`, `help`, `set`, `command`, `true`, `false`.
+
+- **Abbreviations**: `abbr gs git status` expands inline on Space/Enter so history records the full command.
+- **Structured JSONL history** (`~/.alchemsh_history.jsonl`): tracks timestamp, `cwd`, command, exit status, and duration.
+  - `history --cwd` filters to the current directory.
+  - `history --failed` filters to non-zero exits.
+  - `z <query>` jumps to your most frecent matching directory.
+  - History designators: `!!`, `!n`, `!-n`, `!$`, `!*`, `^old^new`.
+
+## Configuration and Plugins
+
+Startup files (skipped with `--no-rc`):
+
+1. `~/.config/alchemsh/init.exs` (or `$XDG_CONFIG_HOME/alchemsh/init.exs`, falling back to `~/.alchemsh.exs`)
+2. Any `*.exs` files in `~/.config/alchemsh/plugins/` (loaded in sorted order)
+
+Available configuration functions inside `init.exs` or plugins:
 
 ```elixir
-host = $(hostname)
-files = String.split($(ls), "\n")
-echo hi |> String.trim() |> String.upcase()
+Alchemsh.config(auto_cd: true, highlight: true, autosuggest: true, git_dirty: true)
+Alchemsh.abbr("gs", "git status")
+Alchemsh.alias("ll", "ls -la")
+Alchemsh.prompt(fn ctx -> "#{ctx.cwd} [#{ctx.last_status}]" end)
+Alchemsh.on_chdir(fn ctx, _old -> ctx end)
 ```
 
-`echo hi |> String.trim()` captures `echo` and pipes the string into Elixir. A shell `|` can also land in Elixir. The stage sees `input` and `lines`:
-
-```elixir
-echo hi | String.trim(input) |> String.upcase()
-echo hi | &String.trim/1
-ls | lines |> Enum.take(5)
-```
-
-Sigils, after the shell imports them for you:
-
-| Sigil | Meaning |
-| --- | --- |
-| `~o(echo hi)` | captured stdout |
-| `~x(ls)` | foreground, returns `nil` |
-| `~p(ls)` | an `Alchemsh.Result` |
-
-`Alchemsh.capture/1`, `exec/1`, and `run/1` are the same operations as functions. A captured command that exits non-zero raises `Alchemsh.Error`.
-
-### Environment
-
-`$PATH` is a list, as in xonsh. It is joined with `:` for programs.
-
-```elixir
-echo $PATH
-$PATH = ["/usr/bin", "/bin"]
-export FOO=bar
-echo $FOO
-```
-
-`FOO=bar` on its own updates the shell. `FOO=bar echo hi` sets `FOO` only for that program. `$?` is the previous status. Missing names expand to empty in shell words and to `nil` in Elixir.
-
-`~` and globs (`*`, `?`, `[]`) expand in unquoted words. A glob that matches nothing stays literal. Single quotes are literal. Double quotes expand variables and do not glob.
-
-### Aliases and builtins
+## Testing
 
 ```sh
-alias ll echo hello
-ll there
+make test
+make pty-test
 ```
-
-From Elixir, a function alias receives `%{args: args, stdin: stdin}` and can return a string, an `Alchemsh.Result`, or anything else (`inspect` is used):
-
-```elixir
-Alchemsh.alias("hi", fn %{args: args} -> Enum.join(args, " ") end)
-```
-
-Builtins: `cd`, `pwd`, `export`, `unset`, `alias`, `unalias`, `jobs`, `fg`, `bg`, `disown`, `exit`, `quit`, `which`, `type`, `source`, `history`, `help`, `set`, `command`, `true`, `false`.
-
-`command echo` skips aliases. `exit` and `quit` leave the shell. `exit(reason)` is still `Kernel.exit/1`.
-
-The prompt shows the host, the directory, the git branch (read from `.git/HEAD`, with no subprocess), and the last status when it is not zero. The line editor supports the usual keys, history (`!!`, `!n`, `!-n`), and tab completion for commands, files, modules, and bound names. History is stored in `~/.alchemsh_history`.
-
-## From Elixir code
-
-```elixir
-ctx = Alchemsh.Context.new()
-{:shell, %Alchemsh.Result{out: out}, ctx} = Alchemsh.Engine.eval("echo hi", ctx)
-{:elixir, 3, ctx} = Alchemsh.Engine.eval("1 + 2", ctx)
-```
-
-The interactive shell prints program output as the program wrote it. It prints other values with a `⇒` prefix and hides `nil`.
-
-## Limits
-
-This is a Unix shell, not a POSIX clone.
-
-- Here-documents and mid-line `&` are not implemented. A trailing `&` backgrounds the whole line.
-- Job control needs `bin/alchemsh`, the C helper, and a terminal. The helper is the parent of the VM because an Erlang port is started in a new session and cannot take the tty. Ctrl-Z stops a foreground program. `fg` of a stopped job continues it. `fg` of a job that is still running only waits; the helper already owns that wait.
-- An Elixir stage in a `|` pipeline does not take shell redirects.
-- `1 | 2` at the top level is treated as a shell pipe. Keep type unions inside `@type` or a quote.
-- The escript does not carry a compiled helper. Build `priv/alchemsh_exec`, or let `bin/alchemsh` compile it into the cache.
 
 ## License
 
-MIT. See `LICENSE`.
-
-xonsh is a separate project. `alchemsh` does not include xonsh source.
+MIT. See [LICENSE](LICENSE).

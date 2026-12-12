@@ -97,7 +97,20 @@ def main():
         read_until(b"> ", timeout=5.0)
         print("[OK] focus escape + quoted keyword + splice")
 
-        # 6. Job control: sleep 30 -> Ctrl-Z -> jobs -> fg -> Ctrl-C
+        # 6. Inline abbreviation expansion + lazy streaming pipe
+        send(b"abbr eh echo hello\r")
+        read_until(b"> ", timeout=5.0)
+        send(b"eh world\r")
+        read_until(b"hello world", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+        print("[OK] inline abbreviation expansion")
+
+        send(b"yes y | stream |> Enum.take(3)\r")
+        read_until(b'["y", "y", "y"]', timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+        print("[OK] lazy streaming pipe in PTY")
+
+        # 7. Job control: sleep 30 -> Ctrl-Z -> jobs -> fg -> Ctrl-C
         send(b"sleep 30\r")
         time.sleep(0.25)
         send(b"\x1a")

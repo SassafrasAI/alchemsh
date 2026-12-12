@@ -245,4 +245,23 @@ defmodule Alchemsh.EngineTest do
     assert {:shell, %Result{status: 0}, ctx} = Engine.eval("z tmp", ctx)
     assert ctx.cwd == "/tmp"
   end
+
+  test "loads XDG init.exs and plugins/*.exs", %{ctx: ctx} do
+    dir = Path.join(System.tmp_dir!(), "alchemsh-cfg-#{System.unique_integer([:positive])}")
+    alchemsh_cfg = Path.join(dir, "alchemsh")
+    plugins_dir = Path.join(alchemsh_cfg, "plugins")
+    File.mkdir_p!(plugins_dir)
+
+    File.write!(Path.join(alchemsh_cfg, "init.exs"), ~s/Alchemsh.abbr("gs", "git status")\n/)
+    File.write!(Path.join(plugins_dir, "01_hi.exs"), ~s/Alchemsh.alias("hello_plug", "echo ok")\n/)
+
+    ctx = Context.put_env(ctx, "XDG_CONFIG_HOME", dir)
+    ctx = Alchemsh.REPL.load_rc(ctx)
+
+    assert ctx.abbrevs["gs"] == "git status"
+    assert {:shell, %Result{out: "ok\n"}, _ctx} = Engine.eval("hello_plug", ctx)
+
+    System.delete_env("XDG_CONFIG_HOME")
+    File.rm_rf!(dir)
+  end
 end

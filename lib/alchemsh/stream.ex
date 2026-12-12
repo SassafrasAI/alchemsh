@@ -1,9 +1,11 @@
 defmodule Alchemsh.Stream do
   @moduledoc """
-  Lazy line-oriented subprocess streams backed by Erlang ports.
+  Lazy line-oriented subprocess streams backed by an isolated Erlang port owner.
 
-  When downstream consumers halt early (e.g. `yes | stream |> Enum.take(5)`),
-  the port is closed immediately so the OS terminates the producer via SIGPIPE.
+  Running the port in a dedicated pull-driven owner process keeps the caller's
+  mailbox clean even for high-throughput or infinite producers like `yes`.
+  When downstream consumers halt early (e.g. `yes y | stream |> Enum.take(3)`),
+  killing the owner closes the port and frees its mailbox in O(1) time.
   """
 
   alias Alchemsh.Context
@@ -11,70 +13,97 @@ defmodule Alchemsh.Stream do
   def lines(executable, argv, ctx, extra_env \\ [])
       when is_binary(executable) and is_list(argv) do
     Stream.resource(
-      fn -> start_port(executable, argv, ctx, extra_env) end,
-      &next_line/1,
-      &close_port/1
+      fn -> start_owner(executable, argv, ctx, extra_env) end,
+      &pull_line/1,
+      &stop_owner/1
     )
   end
 
-  defp start_port(executable, argv, ctx, extra_env) do
+  defp start_owner(executable, argv, ctx, extra_env) do
     env =
       ctx
       |> merged_env(extra_env)
       |> Enum.map(fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end)
 
-    port =
-      Port.open({:spawn_executable, executable}, [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        {:line, 65_536},
-        {:args, tl(argv)},
-        {:cd, String.to_charlist(ctx.cwd || File.cwd!())},
-        {:env, env}
-      ])
+    cd = String.to_charlist(ctx.cwd || File.cwd!())
+    args = tl(argv)
 
-    {port, [], false}
+    {pid, mon} =
+      spawn_monitor(fn ->
+        port =
+          Port.open({:spawn_executable, executable}, [
+            :binary,
+            :exit_status,
+            :use_stdio,
+            {:line, 65_536},
+            {:args, args},
+            {:cd, cd},
+            {:env, env}
+          ])
+
+        owner_loop(port, [], false)
+      end)
+
+    {pid, mon, false}
   end
 
-  defp next_line({_port, _acc, true} = state), do: {:halt, state}
-
-  defp next_line({port, acc, false}) do
+  defp owner_loop(port, acc, done) do
     receive do
-      {^port, {:data, {:eol, chunk}}} ->
-        line = IO.iodata_to_binary(Enum.reverse([chunk | acc]))
-        {[line], {port, [], false}}
+      {:next, ref, caller} ->
+        if done do
+          send(caller, {ref, :eof})
+        else
+          case read_one_line(port, acc) do
+            {:line, line, next_acc, next_done} ->
+              send(caller, {ref, {:line, line}})
+              owner_loop(port, next_acc, next_done)
 
-      {^port, {:data, {:noeol, chunk}}} ->
-        next_line({port, [chunk | acc], false})
-
-      {^port, {:exit_status, _status}} ->
-        case acc do
-          [] -> {:halt, {port, [], true}}
-          _ -> {[IO.iodata_to_binary(Enum.reverse(acc))], {port, [], true}}
+            :eof ->
+              send(caller, {ref, :eof})
+          end
         end
     end
   end
 
-  defp close_port({port, _acc, done}) do
-    if not done and Port.info(port) != nil do
-      try do
-        Port.close(port)
-      catch
-        _, _ -> :ok
-      end
-    end
+  defp read_one_line(port, acc) do
+    receive do
+      {^port, {:data, {:eol, chunk}}} ->
+        line = IO.iodata_to_binary(Enum.reverse([chunk | acc]))
+        {:line, line, [], false}
 
-    drain(port)
-    :ok
+      {^port, {:data, {:noeol, chunk}}} ->
+        read_one_line(port, [chunk | acc])
+
+      {^port, {:exit_status, _status}} ->
+        case acc do
+          [] -> :eof
+          _ -> {:line, IO.iodata_to_binary(Enum.reverse(acc)), [], true}
+        end
+    end
   end
 
-  defp drain(port) do
+  defp pull_line({_pid, _mon, true} = state), do: {:halt, state}
+
+  defp pull_line({pid, mon, false}) do
+    ref = make_ref()
+    send(pid, {:next, ref, self()})
+
     receive do
-      {^port, _} -> drain(port)
-    after
-      0 -> :ok
+      {^ref, {:line, line}} ->
+        {[line], {pid, mon, false}}
+
+      {^ref, :eof} ->
+        {:halt, {pid, mon, true}}
+
+      {:DOWN, ^mon, :process, ^pid, _reason} ->
+        {:halt, {pid, mon, true}}
     end
+  end
+
+  defp stop_owner({pid, mon, _done}) do
+    Process.demonitor(mon, [:flush])
+    Process.exit(pid, :kill)
+    :ok
   end
 
   defp merged_env(ctx, []), do: Context.export_env(ctx)

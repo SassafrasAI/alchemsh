@@ -95,26 +95,63 @@ defmodule Alchemsh.REPL do
   end
 
   def load_rc(ctx) do
-    path = Path.join(Alchemsh.Which.home(ctx), ".alchemsh.exs")
+    ctx = load_init_file(ctx)
+    load_plugins(ctx)
+  end
 
-    if File.regular?(path) do
-      case File.read(path) do
-        {:ok, source} ->
-          case Alchemsh.Evaluator.eval(source, ctx) do
-            {:ok, _value, ctx} ->
-              ctx
+  def config_dir(ctx) do
+    case Alchemsh.Context.get_env(ctx, "XDG_CONFIG_HOME") do
+      dir when is_binary(dir) and dir != "" ->
+        Path.join(dir, "alchemsh")
 
-            {:error, message, ctx} ->
-              IO.puts(:stderr, "alchemsh: #{path}: #{message}")
-              ctx
-          end
+      _ ->
+        Path.join([Alchemsh.Which.home(ctx), ".config", "alchemsh"])
+    end
+  end
 
-        {:error, reason} ->
-          IO.puts(:stderr, "alchemsh: #{path}: #{:file.format_error(reason)}")
-          ctx
-      end
-    else
-      ctx
+  defp load_init_file(ctx) do
+    xdg_init = Path.join(config_dir(ctx), "init.exs")
+    legacy_rc = Path.join(Alchemsh.Which.home(ctx), ".alchemsh.exs")
+
+    cond do
+      File.regular?(xdg_init) -> eval_rc_file(xdg_init, ctx)
+      File.regular?(legacy_rc) -> eval_rc_file(legacy_rc, ctx)
+      true -> ctx
+    end
+  end
+
+  defp load_plugins(ctx) do
+    plugins_dir = Path.join(config_dir(ctx), "plugins")
+
+    case File.ls(plugins_dir) do
+      {:ok, files} ->
+        files
+        |> Enum.filter(&String.ends_with?(&1, ".exs"))
+        |> Enum.sort()
+        |> Enum.reduce(ctx, fn file, acc ->
+          eval_rc_file(Path.join(plugins_dir, file), acc)
+        end)
+
+      _ ->
+        ctx
+    end
+  end
+
+  defp eval_rc_file(path, ctx) do
+    case File.read(path) do
+      {:ok, source} ->
+        case Alchemsh.Evaluator.eval(source, ctx) do
+          {:ok, _value, ctx} ->
+            ctx
+
+          {:error, message, ctx} ->
+            IO.puts(:stderr, "alchemsh: #{path}: #{message}")
+            ctx
+        end
+
+      {:error, reason} ->
+        IO.puts(:stderr, "alchemsh: #{path}: #{:file.format_error(reason)}")
+        ctx
     end
   end
 
