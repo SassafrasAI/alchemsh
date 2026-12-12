@@ -1,6 +1,8 @@
 defmodule Alchemsh.Editor do
   @moduledoc """
   Pure line-editor state. The REPL feeds it keys from `Alchemsh.Keys`.
+  Supports single- and multi-line editing, fish-style history autosuggestions,
+  word navigation, and Ctrl-R reverse incremental search.
   """
 
   defstruct buffer: "",
@@ -13,6 +15,36 @@ defmodule Alchemsh.Editor do
 
   def new(history \\ []) when is_list(history) do
     %__MODULE__{history: history, history_tuple: List.to_tuple(history)}
+  end
+
+  @doc """
+  Return the autosuggestion suffix from the most recent matching history entry,
+  or `""` when none applies.
+  """
+  def suggestion(%__MODULE__{search: s}) when not is_nil(s), do: ""
+  def suggestion(%__MODULE__{buffer: ""}), do: ""
+
+  def suggestion(%__MODULE__{buffer: buf, cursor: cursor, history_tuple: tuple}) do
+    len = String.length(buf)
+
+    if cursor == len and not String.contains?(buf, "\n") do
+      find_prefix_suggestion(tuple, buf, len, tuple_size(tuple) - 1)
+    else
+      ""
+    end
+  end
+
+  defp find_prefix_suggestion(_tuple, _buf, _len, idx) when idx < 0, do: ""
+
+  defp find_prefix_suggestion(tuple, buf, len, idx) do
+    entry = elem(tuple, idx)
+
+    if String.starts_with?(entry, buf) and String.length(entry) > len and
+         not String.contains?(entry, "\n") do
+      String.slice(entry, len, String.length(entry) - len)
+    else
+      find_prefix_suggestion(tuple, buf, len, idx - 1)
+    end
   end
 
   # Reverse incremental search mode (Ctrl-R)
@@ -46,7 +78,6 @@ defmodule Alchemsh.Editor do
         %{state | buffer: saved, cursor: String.length(saved), search: nil}
 
       other ->
-        # Accept current match and apply the navigation/editing action
         handle(%{state | search: nil}, other)
     end
   end
@@ -70,7 +101,16 @@ defmodule Alchemsh.Editor do
   end
 
   def handle(state, :right) do
-    %{state | cursor: min(state.cursor + 1, String.length(state.buffer))}
+    len = String.length(state.buffer)
+
+    if state.cursor >= len do
+      case suggestion(state) do
+        "" -> state
+        sugg -> handle(state, {:insert, sugg})
+      end
+    else
+      %{state | cursor: state.cursor + 1}
+    end
   end
 
   def handle(state, :word_left) do
@@ -80,19 +120,72 @@ defmodule Alchemsh.Editor do
   end
 
   def handle(state, :word_right) do
-    {_left, right} = split(state)
+    len = String.length(state.buffer)
 
-    step =
-      case Regex.run(~r/^\s*\S+/u, right) do
-        [match] -> String.length(match)
-        _ -> String.length(right)
+    if state.cursor >= len do
+      case suggestion(state) do
+        "" ->
+          state
+
+        sugg ->
+          piece =
+            case Regex.run(~r/^\s*\S+/u, sugg) do
+              [match] -> match
+              _ -> sugg
+            end
+
+          handle(state, {:insert, piece})
       end
+    else
+      {_left, right} = split(state)
 
-    %{state | cursor: state.cursor + step}
+      step =
+        case Regex.run(~r/^\s*\S+/u, right) do
+          [match] -> String.length(match)
+          _ -> String.length(right)
+        end
+
+      %{state | cursor: state.cursor + step}
+    end
   end
 
-  def handle(state, :home), do: %{state | cursor: 0}
-  def handle(state, :end), do: %{state | cursor: String.length(state.buffer)}
+  def handle(state, :home) do
+    if String.contains?(state.buffer, "\n") do
+      {left, _right} = split(state)
+
+      case find_last_newline(left) do
+        nil -> %{state | cursor: 0}
+        pos when pos + 1 == state.cursor -> %{state | cursor: 0}
+        pos -> %{state | cursor: pos + 1}
+      end
+    else
+      %{state | cursor: 0}
+    end
+  end
+
+  def handle(state, :end) do
+    len = String.length(state.buffer)
+
+    cond do
+      String.contains?(state.buffer, "\n") ->
+        {_left, right} = split(state)
+
+        case :binary.match(right, "\n") do
+          :nomatch -> %{state | cursor: len}
+          {0, _} -> %{state | cursor: len}
+          {pos, _} -> %{state | cursor: state.cursor + String.length(binary_part(right, 0, pos))}
+        end
+
+      state.cursor >= len ->
+        case suggestion(state) do
+          "" -> state
+          sugg -> handle(state, {:insert, sugg})
+        end
+
+      true ->
+        %{state | cursor: len}
+    end
+  end
 
   def handle(%__MODULE__{cursor: 0} = state, :backspace), do: state
 
@@ -159,9 +252,29 @@ defmodule Alchemsh.Editor do
   def handle(%__MODULE__{buffer: ""} = state, :eof), do: {:eof, state}
   def handle(state, :eof), do: handle(state, :delete)
   def handle(state, :enter), do: {:submit, state.buffer}
-  def handle(state, action) when action in [:ignore, :clear, :cancel, :escape], do: state
+  def handle(state, action) when action in [:ignore, :clear, :cancel, :escape, :shift_tab], do: state
 
   def handle(state, :up) do
+    case move_line_up(state) do
+      {:ok, moved} ->
+        moved
+
+      :boundary ->
+        history_up(state)
+    end
+  end
+
+  def handle(state, :down) do
+    case move_line_down(state) do
+      {:ok, moved} ->
+        moved
+
+      :boundary ->
+        history_down(state)
+    end
+  end
+
+  defp history_up(state) do
     size = tuple_size(state.history_tuple)
 
     if size == 0 do
@@ -174,9 +287,9 @@ defmodule Alchemsh.Editor do
     end
   end
 
-  def handle(%__MODULE__{index: nil} = state, :down), do: state
+  defp history_down(%__MODULE__{index: nil} = state), do: state
 
-  def handle(state, :down) do
+  defp history_down(state) do
     index = state.index + 1
     size = tuple_size(state.history_tuple)
 
@@ -185,6 +298,69 @@ defmodule Alchemsh.Editor do
     else
       entry = elem(state.history_tuple, index)
       %{state | buffer: entry, cursor: String.length(entry), index: index}
+    end
+  end
+
+  defp move_line_up(state) do
+    if not String.contains?(state.buffer, "\n") do
+      :boundary
+    else
+      lines = String.split(state.buffer, "\n")
+      {line_idx, col, offsets} = cursor_line_col(lines, state.cursor)
+
+      if line_idx == 0 do
+        :boundary
+      else
+        prev_line = Enum.at(lines, line_idx - 1)
+        prev_offset = Enum.at(offsets, line_idx - 1)
+        new_cursor = prev_offset + min(col, String.length(prev_line))
+        {:ok, %{state | cursor: new_cursor}}
+      end
+    end
+  end
+
+  defp move_line_down(state) do
+    if not String.contains?(state.buffer, "\n") do
+      :boundary
+    else
+      lines = String.split(state.buffer, "\n")
+      {line_idx, col, offsets} = cursor_line_col(lines, state.cursor)
+
+      if line_idx >= length(lines) - 1 do
+        :boundary
+      else
+        next_line = Enum.at(lines, line_idx + 1)
+        next_offset = Enum.at(offsets, line_idx + 1)
+        new_cursor = next_offset + min(col, String.length(next_line))
+        {:ok, %{state | cursor: new_cursor}}
+      end
+    end
+  end
+
+  defp cursor_line_col(lines, cursor) do
+    {offsets_rev, _} =
+      Enum.reduce(lines, {[], 0}, fn line, {acc, off} ->
+        {[off | acc], off + String.length(line) + 1}
+      end)
+
+    offsets = Enum.reverse(offsets_rev)
+
+    {line_idx, col} =
+      lines
+      |> Enum.zip(offsets)
+      |> Enum.with_index()
+      |> Enum.find_value({length(lines) - 1, 0}, fn {{line, off}, idx} ->
+        len = String.length(line)
+        if cursor >= off and cursor <= off + len, do: {idx, cursor - off}
+      end)
+
+    {line_idx, col, offsets}
+  end
+
+  defp find_last_newline(str) do
+    case String.split(str, "\n") do
+      [_only] -> nil
+      parts -> String.length(str) - String.length(List.last(parts)) - 1
     end
   end
 

@@ -132,6 +132,58 @@ defmodule Alchemsh do
     end
   end
 
+  @doc """
+  Register a custom prompt info function `fn ctx -> string end`.
+  """
+  def prompt(fun) when is_function(fun, 1) do
+    ctx = current()
+    commit(%{ctx | prompt_fn: fun})
+    :ok
+  end
+
+  def prompt(nil) do
+    ctx = current()
+    commit(%{ctx | prompt_fn: nil})
+    :ok
+  end
+
+  @doc """
+  Update shell configuration options (`auto_cd`, `raise_on_error`, `highlight`,
+  `autosuggest`, `git_dirty`).
+  """
+  def config(opts) when is_list(opts) or is_map(opts) do
+    ctx = current()
+    merged = Map.merge(ctx.config, Map.new(opts))
+    commit(%{ctx | config: merged})
+    merged
+  end
+
+  def on_precmd(fun) when is_function(fun, 1), do: add_hook(:precmd, fun)
+  def on_postcmd(fun) when is_function(fun, 4), do: add_hook(:postcmd, fun)
+  def on_chdir(fun) when is_function(fun, 2), do: add_hook(:chdir, fun)
+
+  def abbr(name, expansion) when is_binary(name) and is_binary(expansion) do
+    ctx = current()
+    commit(%{ctx | abbrevs: Map.put(ctx.abbrevs, name, expansion)})
+    expansion
+  end
+
+  def unabbr(name) when is_binary(name) do
+    ctx = current()
+    commit(%{ctx | abbrevs: Map.delete(ctx.abbrevs, name)})
+    :ok
+  end
+
+  def last_result, do: current().last_result
+  def last_value, do: current().last_value
+
+  defp add_hook(event, fun) do
+    ctx = current()
+    hooks = Map.update(ctx.hooks, event, [fun], &(&1 ++ [fun]))
+    commit(%{ctx | hooks: hooks})
+    :ok
+  end
+
   defp put_alias(name, value) do
     ctx = current()
     commit(%{ctx | aliases: Map.put(ctx.aliases, name, value)})

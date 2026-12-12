@@ -18,6 +18,7 @@ defmodule Alchemsh.REPL do
 
   defp loop(ctx, pending, opts) do
     ctx = Alchemsh.Proc.reap(ctx)
+    ctx = if pending == nil, do: run_hooks(ctx, :precmd, []), else: ctx
     prompt = if pending, do: "... ", else: Prompt.mark()
     if pending == nil, do: IO.puts(Prompt.info(ctx))
 
@@ -26,7 +27,7 @@ defmodule Alchemsh.REPL do
         System.halt(ctx.last_status || 0)
 
       {:interrupt, ctx} ->
-        loop(%{ctx | last_status: 130}, nil, opts)
+        loop(%{ctx | last_status: 130, last_duration_ms: 0}, nil, opts)
 
       {:line, line, ctx} ->
         text = if pending, do: pending <> "\n" <> line, else: line
@@ -36,6 +37,7 @@ defmodule Alchemsh.REPL do
 
   defp step(text, ctx, opts, pending) do
     ctx = Alchemsh.commit(ctx)
+    t0 = System.monotonic_time(:millisecond)
 
     case Engine.eval(text, ctx, save_history: pending == nil) do
       {:continue, _kind, ctx} ->
@@ -45,24 +47,51 @@ defmodule Alchemsh.REPL do
         loop(ctx, pending, opts)
 
       {:error, message, ctx} ->
+        dur = System.monotonic_time(:millisecond) - t0
         IO.puts(:stderr, "alchemsh: #{message}")
-        loop(%{ctx | last_status: 1}, nil, opts)
+        ctx = %{ctx | last_status: 1, last_duration_ms: dur}
+        ctx = run_hooks(ctx, :postcmd, [text, 1, dur])
+        loop(ctx, nil, opts)
 
       {:exit, code, _ctx} ->
         System.halt(code)
 
       {:interrupted, ctx} ->
+        dur = System.monotonic_time(:millisecond) - t0
         IO.puts(:stderr, "^C")
-        loop(%{ctx | last_status: 130}, nil, opts)
+        ctx = %{ctx | last_status: 130, last_duration_ms: dur}
+        ctx = run_hooks(ctx, :postcmd, [text, 130, dur])
+        loop(ctx, nil, opts)
 
       {:elixir, value, ctx} ->
+        dur = System.monotonic_time(:millisecond) - t0
         show_elixir(value)
+        ctx = %{ctx | last_duration_ms: dur}
+        ctx = run_hooks(ctx, :postcmd, [text, ctx.last_status, dur])
         loop(ctx, nil, opts)
 
       {:shell, result, ctx} ->
+        dur = System.monotonic_time(:millisecond) - t0
         show_shell(result)
+        ctx = %{ctx | last_duration_ms: dur}
+        ctx = run_hooks(ctx, :postcmd, [text, result.status, dur])
         loop(ctx, nil, opts)
     end
+  end
+
+  defp run_hooks(ctx, event, args) do
+    funs = Map.get(ctx.hooks || %{}, event, [])
+
+    Enum.reduce(funs, ctx, fn fun, acc ->
+      try do
+        case apply(fun, [acc | args]) do
+          %Context{} = next -> next
+          _ -> acc
+        end
+      rescue
+        _ -> acc
+      end
+    end)
   end
 
   def load_rc(ctx) do

@@ -96,4 +96,42 @@ defmodule Alchemsh.EditorTest do
     pipe_cands = Alchemsh.Complete.candidates("echo hi | gr", 12, ctx)
     assert Enum.any?(pipe_cands, &String.starts_with?(&1, "gr"))
   end
+
+  test "autosuggests from history and accepts full or single word" do
+    state =
+      Editor.new(["git status", "git commit -m fix"])
+      |> Editor.handle({:insert, "git c"})
+
+    assert Editor.suggestion(state) == "ommit -m fix"
+
+    word_accepted = Editor.handle(state, :word_right)
+    assert word_accepted.buffer == "git commit"
+
+    full_accepted = Editor.handle(state, :right)
+    assert full_accepted.buffer == "git commit -m fix"
+  end
+
+  test "navigates up and down within multiline buffer before walking history" do
+    state =
+      Editor.new(["prev"])
+      |> Editor.handle({:insert, "line1\nline2\nline3"})
+
+    assert state.cursor == 17
+    state = Editor.handle(state, :up)
+    assert state.cursor == 11
+    state = Editor.handle(state, :up)
+    assert state.cursor == 5
+    # Another :up on line 0 walks history
+    state = Editor.handle(state, :up)
+    assert state.buffer == "prev"
+  end
+
+  test "syntax highlighter classifies and preserves exact visible text" do
+    ctx = Alchemsh.Context.new()
+    {:shell, hl_sh} = Alchemsh.Highlight.highlight(~s/echo "hi" | tr a-z A-Z/, ctx)
+    assert Regex.replace(~r/\e\[[0-9;]*m/, hl_sh, "") == ~s/echo "hi" | tr a-z A-Z/
+
+    {:elixir, hl_ex} = Alchemsh.Highlight.highlight("Enum.map([1, 2], &(&1 + 1))", ctx)
+    assert Regex.replace(~r/\e\[[0-9;]*m/, hl_ex, "") == "Enum.map([1, 2], &(&1 + 1))"
+  end
 end

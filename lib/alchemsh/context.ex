@@ -8,13 +8,26 @@ defmodule Alchemsh.Context do
             oldpwd: nil,
             env: %{},
             aliases: %{},
+            abbrevs: %{},
             binding: [],
             lexical_env: nil,
             last_status: 0,
+            last_result: nil,
+            last_value: nil,
+            last_duration_ms: 0,
+            dir_stack: [],
             history: [],
             jobs: [],
             next_job: 1,
-            config: %{auto_cd: true, raise_on_error: true}
+            prompt_fn: nil,
+            hooks: %{precmd: [], postcmd: [], chdir: []},
+            config: %{
+              auto_cd: true,
+              raise_on_error: true,
+              highlight: true,
+              autosuggest: true,
+              git_dirty: true
+            }
 
   @type t :: %__MODULE__{}
 

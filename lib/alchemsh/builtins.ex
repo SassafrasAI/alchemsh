@@ -42,13 +42,30 @@ defmodule Alchemsh.Builtins do
 
     case File.cd(target) do
       :ok ->
-        ctx = %{ctx | cwd: target, oldpwd: ctx.cwd || target}
-        ctx = ctx |> Context.put_env("PWD", target) |> Context.put_env("OLDPWD", ctx.oldpwd)
+        old = ctx.cwd || target
+        ctx = %{ctx | cwd: target, oldpwd: old}
+        ctx = ctx |> Context.put_env("PWD", target) |> Context.put_env("OLDPWD", old)
+        ctx = run_chdir_hooks(ctx, old)
         {:ok, %Result{status: 0, out: ""}, ctx}
 
       {:error, reason} ->
         {:ok, %Result{status: 1, out: "cd: #{path}: #{:file.format_error(reason)}\n"}, ctx}
     end
+  end
+
+  defp run_chdir_hooks(ctx, old) do
+    funs = Map.get(ctx.hooks || %{}, :chdir, [])
+
+    Enum.reduce(funs, ctx, fn fun, acc ->
+      try do
+        case fun.(acc, old) do
+          %Context{} = next -> next
+          _ -> acc
+        end
+      rescue
+        _ -> acc
+      end
+    end)
   end
 
   defp export([], ctx) do

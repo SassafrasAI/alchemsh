@@ -35,7 +35,7 @@ defmodule Alchemsh.Reader do
         try do
           state = Editor.new(ctx.history)
           view = %{rows: 1, cursor_row: 0, cols: cols, pasting: false}
-          view = redraw(prompt, state, view)
+          view = redraw(prompt, state, view, ctx)
           stream_loop(sock, prompt, state, ctx, "", view)
         after
           IO.write(@bracketed_paste_off)
@@ -65,7 +65,7 @@ defmodule Alchemsh.Reader do
               {_rows, cols} = Proc.winsize()
               state = Editor.new(ctx.history)
               view = %{rows: 1, cursor_row: 0, cols: cols, pasting: false}
-              view = redraw(prompt, state, view)
+              view = redraw(prompt, state, view, ctx)
               result = file_loop(dev, prompt, state, ctx, "", view)
               close_port(dev)
               result
@@ -89,7 +89,7 @@ defmodule Alchemsh.Reader do
         end
 
       {:ok, <<2, _rows::32-big, cols::32-big>>} ->
-        view = redraw(prompt, state, %{view | cols: max(cols, 1)})
+        view = redraw(prompt, state, %{view | cols: max(cols, 1)}, ctx)
         stream_loop(sock, prompt, state, ctx, pending, view)
 
       _ ->
@@ -123,7 +123,7 @@ defmodule Alchemsh.Reader do
   end
 
   defp apply_actions([], source, prompt, state, ctx, pending, view) do
-    view = redraw(prompt, state, view)
+    view = redraw(prompt, state, view, ctx)
     next_loop(source, prompt, state, ctx, pending, view)
   end
 
@@ -185,10 +185,10 @@ defmodule Alchemsh.Reader do
     end
   end
 
-  defp redraw(prompt, state, view) do
+  defp redraw(prompt, state, view, ctx) do
     cols = max(view.cols, 20)
 
-    {display_prompt, display_buf, cursor_pos} =
+    {display_prompt, styled_prompt, display_buf, rendered_buf, cursor_pos, ghost} =
       case state.search do
         %{query: q, match_idx: idx} ->
           prefix =
@@ -196,23 +196,40 @@ defmodule Alchemsh.Reader do
               do: "(failed reverse-i-search)",
               else: "(reverse-i-search)"
 
-          {"#{prefix}`#{q}': ", state.buffer, String.length(state.buffer)}
+          p = "#{prefix}`#{q}': "
+          {p, p, state.buffer, state.buffer, String.length(state.buffer), ""}
 
         nil ->
-          {prompt, state.buffer, state.cursor}
+          {mode, hl} =
+            if Map.get(ctx.config, :highlight, true) and Proc.stdout_tty?() do
+              Alchemsh.Highlight.highlight(state.buffer, ctx)
+            else
+              {:empty, state.buffer}
+            end
+
+          sugg =
+            if Map.get(ctx.config, :autosuggest, true) and Proc.stdout_tty?() do
+              Editor.suggestion(state)
+            else
+              ""
+            end
+
+          {prompt, Prompt.styled_mark(prompt, mode), state.buffer, hl, state.cursor, sugg}
       end
 
     up = if view.cursor_row > 0, do: "\e[#{view.cursor_row}A", else: ""
+
     {rendered_text, total_rows, cursor_row, cursor_col} =
-      layout(display_prompt, display_buf, cursor_pos, cols)
+      layout(display_prompt, styled_prompt, display_buf, rendered_buf, cursor_pos, cols, ghost)
 
     last_row = total_rows - 1
     up_from_end = last_row - cursor_row
     move_up = if up_from_end > 0, do: "\e[#{up_from_end}A", else: ""
     move_right = if cursor_col > 0, do: "\e[#{cursor_col}C", else: ""
 
+    # When a ghost autosuggestion was drawn after the cursor, reposition back to cursor_col.
     move_to_cursor =
-      if cursor_pos >= String.length(display_buf) and up_from_end == 0 do
+      if cursor_pos >= String.length(display_buf) and up_from_end == 0 and ghost == "" do
         ""
       else
         move_up <> "\r" <> move_right
@@ -223,30 +240,49 @@ defmodule Alchemsh.Reader do
     %{view | rows: total_rows, cursor_row: cursor_row}
   end
 
-  # Compute multi-line + wrapped row geometry so newlines in pasted or edited
-  # buffers never corrupt cursor positioning.
-  defp layout(prompt, buf, cursor_pos, cols) do
-    lines = String.split(buf, "\n")
+  # Compute multi-line + wrapped row geometry from plain text while emitting
+  # ANSI-highlighted text + truncated faint autosuggestion on the current line.
+  defp layout(plain_prompt, styled_prompt, plain_buf, styled_buf, cursor_pos, cols, ghost) do
+    plain_lines = String.split(plain_buf, "\n")
+    styled_lines = String.split(styled_buf, "\n")
     cont_prompt = "... "
+    last_idx = length(plain_lines) - 1
 
     {rendered_lines, total_rows, _char_offset, cursor_row, cursor_col} =
-      lines
+      plain_lines
+      |> Enum.zip(styled_lines)
       |> Enum.with_index()
-      |> Enum.reduce({[], 0, 0, 0, 0}, fn {line, idx}, {acc, row_acc, offset, c_row, c_col} ->
-        p = if idx == 0, do: prompt, else: cont_prompt
-        line_len = String.length(line)
-        full_len = String.length(p) + line_len
+      |> Enum.reduce({[], 0, 0, 0, 0}, fn {{p_line, s_line}, idx},
+                                          {acc, row_acc, offset, c_row, c_col} ->
+        p_plain = if idx == 0, do: plain_prompt, else: cont_prompt
+        p_styled = if idx == 0, do: styled_prompt, else: cont_prompt
+        line_len = String.length(p_line)
+        full_len = String.length(p_plain) + line_len
         rows_for_line = div(max(full_len - 1, 0), cols) + 1
 
         {c_row, c_col} =
           if cursor_pos >= offset and cursor_pos <= offset + line_len do
-            abs_col = String.length(p) + (cursor_pos - offset)
+            abs_col = String.length(p_plain) + (cursor_pos - offset)
             {row_acc + div(abs_col, cols), rem(abs_col, cols)}
           else
             {c_row, c_col}
           end
 
-        {[p <> line | acc], row_acc + rows_for_line, offset + line_len + 1, c_row, c_col}
+        ghost_part =
+          if idx == last_idx and ghost != "" do
+            avail = max(cols - rem(full_len, cols) - 1, 0)
+
+            if avail > 0 do
+              IO.ANSI.faint() <> String.slice(ghost, 0, avail) <> IO.ANSI.reset()
+            else
+              ""
+            end
+          else
+            ""
+          end
+
+        {[p_styled <> s_line <> ghost_part | acc], row_acc + rows_for_line,
+         offset + line_len + 1, c_row, c_col}
       end)
 
     rendered = rendered_lines |> Enum.reverse() |> Enum.join("\n")
