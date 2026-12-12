@@ -58,6 +58,7 @@ defmodule Alchemsh.Evaluator do
   def eval(source, ctx, opts \\ []) when is_binary(source) do
     ctx = Alchemsh.commit(ctx)
     ctx = if Keyword.get(opts, :imports, true), do: ensure_imports(ctx), else: ctx
+    if String.contains?(source, "Mix."), do: Alchemsh.Deps.ensure_mix_loaded()
     Process.put(:alchemsh_status_touched, false)
     source = Alchemsh.Preprocessor.expand(source)
 

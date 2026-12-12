@@ -7,6 +7,20 @@ defmodule Alchemsh.CLI do
 
   @version Mix.Project.config()[:version]
 
+  def main(["ssh" | rest]) do
+    ctx = Context.new()
+
+    case Alchemsh.SSH.connect(rest, ctx) do
+      {:ok, %Alchemsh.Result{status: status, out: out}, _ctx} ->
+        if is_binary(out) and out != "", do: IO.write(out)
+        System.halt(status)
+
+      {:error, message, ctx} ->
+        IO.puts(:stderr, "alchemsh: #{message}")
+        System.halt(if(ctx.last_status == 0, do: 1, else: ctx.last_status))
+    end
+  end
+
   def main(argv) do
     case parse(argv, %{command: nil, file: nil, interactive: false, rc: true, login: false}) do
       {:help, text} ->
@@ -86,6 +100,7 @@ defmodule Alchemsh.CLI do
   defp usage do
     """
     Usage: alchemsh [options] [file]
+           alchemsh ssh [ssh-options] [--no-config] [--bundle out.tar.gz] <host>
       -c command   run one command
       -i           interactive, even if stdin is not a terminal
       -l, --login  act as a login shell

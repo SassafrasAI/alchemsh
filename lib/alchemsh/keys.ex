@@ -48,6 +48,8 @@ defmodule Alchemsh.Keys do
   def decode(<<"\e\n", rest::binary>>), do: {:ok, :newline, rest}
   def decode(<<"\eb", rest::binary>>), do: {:ok, :word_left, rest}
   def decode(<<"\eB", rest::binary>>), do: {:ok, :word_left, rest}
+  def decode(<<"\ec", rest::binary>>), do: {:ok, :dir_picker, rest}
+  def decode(<<"\eC", rest::binary>>), do: {:ok, :dir_picker, rest}
   def decode(<<"\ef", rest::binary>>), do: {:ok, :word_right, rest}
   def decode(<<"\eF", rest::binary>>), do: {:ok, :word_right, rest}
   def decode(<<"\ed", rest::binary>>), do: {:ok, :kill_word_forward, rest}
@@ -70,6 +72,7 @@ defmodule Alchemsh.Keys do
   def decode(<<11, rest::binary>>), do: {:ok, :kill_end, rest}
   def decode(<<12, rest::binary>>), do: {:ok, :clear, rest}
   def decode(<<14, rest::binary>>), do: {:ok, :down, rest}
+  def decode(<<15, rest::binary>>), do: {:ok, :toggle_filter, rest}
   def decode(<<16, rest::binary>>), do: {:ok, :up, rest}
   def decode(<<18, rest::binary>>), do: {:ok, :search, rest}
   def decode(<<20, rest::binary>>), do: {:ok, :transpose, rest}
@@ -217,6 +220,7 @@ defmodule Alchemsh.Keys do
   defp map_ctrl_code(c) when c in [?k, ?K], do: :kill_end
   defp map_ctrl_code(c) when c in [?l, ?L], do: :clear
   defp map_ctrl_code(c) when c in [?n, ?N], do: :down
+  defp map_ctrl_code(c) when c in [?o, ?O], do: :toggle_filter
   defp map_ctrl_code(c) when c in [?p, ?P], do: :up
   defp map_ctrl_code(c) when c in [?r, ?R], do: :search
   defp map_ctrl_code(c) when c in [?t, ?T], do: :transpose
@@ -225,6 +229,7 @@ defmodule Alchemsh.Keys do
   defp map_ctrl_code(_), do: :ignore
 
   defp map_alt_code(c) when c in [?b, ?B], do: :word_left
+  defp map_alt_code(c) when c in [?c, ?C], do: :dir_picker
   defp map_alt_code(c) when c in [?f, ?F], do: :word_right
   defp map_alt_code(c) when c in [?d, ?D], do: :kill_word_forward
   defp map_alt_code(c) when c in [8, 127], do: :kill_word

@@ -11,6 +11,15 @@ defmodule Alchemsh.Helpers do
   @doc "Return the last shell `Alchemsh.Result`."
   def last_result, do: Alchemsh.current().last_result
 
+  @doc "Run a command on a remote host via SSH (with ControlMaster multiplexing)."
+  def ssh_run(host, command, opts \\ []), do: Alchemsh.SSH.run(host, command, opts)
+
+  @doc "Stream stdout lines lazily from a remote command over SSH."
+  def ssh_stream(host, command, opts \\ []), do: Alchemsh.SSH.stream(host, command, opts)
+
+  @doc "Run a command across multiple hosts in parallel, returning rows ready for `table/1`."
+  def ssh_map(hosts, command, opts \\ []), do: Alchemsh.SSH.map(hosts, command, opts)
+
   @doc "Split a string or `Alchemsh.Result` into non-trailing-blank lines."
   def lines(%Result{} = result), do: Result.lines(result)
 

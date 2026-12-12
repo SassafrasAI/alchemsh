@@ -20,6 +20,7 @@ defmodule Alchemsh.Context do
             history_meta: [],
             jobs: [],
             next_job: 1,
+            autoenv: nil,
             prompt_fn: nil,
             hooks: %{precmd: [], postcmd: [], chdir: []},
             config: %{

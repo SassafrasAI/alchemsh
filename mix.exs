@@ -8,14 +8,19 @@ defmodule Alchemsh.MixProject do
       elixir: "~> 1.15",
       start_permanent: Mix.env() == :prod,
       deps: [],
-      escript: [main_module: Alchemsh.CLI, name: "alchemsh", path: "priv/alchemsh.escript"],
+      escript: [
+        main_module: Alchemsh.CLI,
+        name: "alchemsh",
+        path: "priv/alchemsh.escript",
+        emu_args: "+sbwt none +sbwtdcpu none +sbwtdio none"
+      ],
       description: "An Elixir-powered Unix shell"
     ]
   end
 
   def application do
     [
-      extra_applications: [:iex, :logger]
+      extra_applications: [:iex, :logger, :crypto]
     ]
   end
 end

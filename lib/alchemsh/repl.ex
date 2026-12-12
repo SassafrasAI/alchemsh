@@ -13,6 +13,7 @@ defmodule Alchemsh.REPL do
     ctx = ctx || Context.new()
     ctx = History.load(ctx)
     ctx = if Keyword.get(opts, :rc, true), do: load_rc(ctx), else: ctx
+    ctx = Alchemsh.AutoEnv.sync(ctx)
     loop(ctx, nil, opts)
   end
 

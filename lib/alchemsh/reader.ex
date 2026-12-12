@@ -39,7 +39,12 @@ defmodule Alchemsh.Reader do
         IO.write(@bracketed_paste_on)
 
         try do
-          state = Editor.new(ctx.history, vi_mode: vi)
+          state =
+            Editor.new(ctx.history,
+              vi_mode: vi,
+              history_meta: ctx.history_meta,
+              cwd: ctx.cwd || ""
+            )
 
           view = %{
             rows: 1,
@@ -79,7 +84,12 @@ defmodule Alchemsh.Reader do
 
             dev ->
               {_rows, cols} = Proc.winsize()
-              state = Editor.new(ctx.history, vi_mode: vi)
+              state =
+                Editor.new(ctx.history,
+                  vi_mode: vi,
+                  history_meta: ctx.history_meta,
+                  cwd: ctx.cwd || ""
+                )
 
               view = %{
                 rows: 1,
@@ -191,6 +201,12 @@ defmodule Alchemsh.Reader do
     {:interrupt, ctx}
   end
 
+  defp apply_actions([:dir_picker | rest], source, prompt, state, ctx, pending, view) do
+    dirs = build_dir_pool(ctx)
+    state = Editor.open_dir_picker(state, dirs)
+    apply_actions(rest, source, prompt, state, ctx, pending, view)
+  end
+
   defp apply_actions([:tab | rest], source, prompt, %Editor{menu: menu} = state, ctx, pending, view)
        when not is_nil(menu) do
     state = Editor.handle(state, :tab)
@@ -241,13 +257,14 @@ defmodule Alchemsh.Reader do
 
     {display_prompt, styled_prompt, display_buf, rendered_buf, cursor_pos, ghost} =
       case state.search do
-        %{query: q, match_idx: idx} ->
-          prefix =
-            if idx == nil and q != "",
-              do: "(failed reverse-i-search)",
-              else: "(reverse-i-search)"
+        %{kind: :dir, query: q} ->
+          p = "(dir-picker) `#{q}': "
+          {p, p, "", "", 0, ""}
 
-          p = "#{prefix}`#{q}': "
+        %{kind: :history, query: q, cwd_only: cwd_only, matches: matches} ->
+          scope = if cwd_only, do: "cwd", else: "all"
+          tag = if matches == [] and q != "", do: "no match", else: scope
+          p = "(history-search [#{tag}]) `#{q}': "
           {p, p, state.buffer, state.buffer, String.length(state.buffer), ""}
 
         nil ->
@@ -290,12 +307,16 @@ defmodule Alchemsh.Reader do
       )
 
     {menu_block, menu_rows} =
-      case state.menu do
-        %{items: items, index: selected} when items != [] ->
-          {grid, rows} = format_menu(items, selected, cols)
+      cond do
+        match?(%{matches: [_ | _]}, state.search) ->
+          {list_str, rows} = format_picker(state.search.matches, state.search.selected, cols)
+          {"\n" <> list_str, rows}
+
+        match?(%{items: [_ | _]}, state.menu) ->
+          {grid, rows} = format_menu(state.menu.items, state.menu.index, cols)
           {"\n" <> grid, rows}
 
-        _ ->
+        true ->
           {"", 0}
       end
 
@@ -361,6 +382,45 @@ defmodule Alchemsh.Reader do
 
     rendered = rendered_lines |> Enum.reverse() |> Enum.join("\n")
     {rendered, max(total_rows, 1), cursor_row, cursor_col}
+  end
+
+  defp build_dir_pool(ctx) do
+    frecency = Alchemsh.History.top_dirs(ctx, "")
+    cwd = ctx.cwd || File.cwd!()
+
+    subdirs =
+      case File.ls(cwd) do
+        {:ok, names} ->
+          names
+          |> Enum.reject(&String.starts_with?(&1, "."))
+          |> Enum.map(&Path.join(cwd, &1))
+          |> Enum.filter(&File.dir?/1)
+          |> Enum.sort()
+
+        _ ->
+          []
+      end
+
+    Enum.uniq(frecency ++ subdirs)
+  end
+
+  defp format_picker(matches, selected, cols) do
+    max_w = max(cols - 4, 20)
+
+    rows =
+      matches
+      |> Enum.with_index()
+      |> Enum.map(fn {item, idx} ->
+        single = item |> String.replace("\n", " ; ") |> String.slice(0, max_w)
+
+        if idx == selected do
+          IO.ANSI.reverse() <> "> " <> single <> IO.ANSI.reset()
+        else
+          "  " <> single
+        end
+      end)
+
+    {Enum.join(rows, "\n"), length(rows)}
   end
 
   defp format_menu(items, selected, cols) do

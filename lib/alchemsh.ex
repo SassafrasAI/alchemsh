@@ -177,6 +177,42 @@ defmodule Alchemsh do
   def last_result, do: current().last_result
   def last_value, do: current().last_value
 
+  @doc """
+  Install and load Hex or local path dependencies into the current shell session
+  (cached under `~/.cache/alchemsh/deps`).
+  """
+  def deps(specs, opts \\ []) when is_list(specs) do
+    case Alchemsh.Deps.install(specs, opts) do
+      :ok -> :ok
+      {:error, message} -> raise Alchemsh.Error, message: message
+    end
+  end
+
+  def loaded_deps, do: Alchemsh.Deps.loaded()
+
+  def trust(dir \\ nil) do
+    ctx = current()
+    target = dir || ctx.cwd || File.cwd!()
+
+    case Alchemsh.AutoEnv.trust(target, ctx) do
+      {:ok, msg, ctx} ->
+        commit(ctx)
+        msg
+
+      {:error, msg, ctx} ->
+        commit(ctx)
+        raise Alchemsh.Error, message: msg
+    end
+  end
+
+  def untrust(dir \\ nil) do
+    ctx = current()
+    target = dir || ctx.cwd || File.cwd!()
+    {:ok, msg, ctx} = Alchemsh.AutoEnv.untrust(target, ctx)
+    commit(ctx)
+    msg
+  end
+
   defp add_hook(event, fun) do
     ctx = current()
     hooks = Map.update(ctx.hooks, event, [fun], &(&1 ++ [fun]))

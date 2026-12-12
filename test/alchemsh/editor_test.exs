@@ -234,4 +234,37 @@ defmodule Alchemsh.EditorTest do
     assert Alchemsh.Prompt.strip_ansi(h2) == "~/proj (main)"
     assert Alchemsh.Prompt.visible_width(p2) == 2
   end
+
+  test "fuzzy history picker ranks subsequence matches, toggles cwd filter, and supports Alt-C dir picker" do
+    assert Editor.fuzzy_score("git status", "gst") > 0
+    assert Editor.fuzzy_score("mix escript.build", "mix build") > 0
+    assert Editor.fuzzy_score("echo hi", "zzz") == nil
+
+    meta = [
+      %{"cmd" => "git status", "cwd" => "/proj/a"},
+      %{"cmd" => "mix test", "cwd" => "/proj/b"},
+      %{"cmd" => "git diff", "cwd" => "/proj/b"}
+    ]
+
+    state =
+      Editor.new(["git status", "mix test", "git diff"], history_meta: meta, cwd: "/proj/b")
+      |> Editor.handle(:search)
+      |> Editor.handle({:insert, "git"})
+
+    assert state.search.matches == ["git diff", "git status"]
+
+    # Toggle cwd-only filter (Ctrl-O)
+    filtered = Editor.handle(state, :toggle_filter)
+    assert filtered.search.cwd_only == true
+    assert filtered.search.matches == ["git diff"]
+
+    # Alt-C directory picker
+    dir_state =
+      Editor.new()
+      |> Editor.open_dir_picker(["/var/tank/projects/sassafras", "/var/tank/projects/open_source/alchemsh"])
+      |> Editor.handle({:insert, "alch"})
+
+    assert dir_state.search.matches == ["/var/tank/projects/open_source/alchemsh"]
+    assert {:submit, "cd '/var/tank/projects/open_source/alchemsh'"} = Editor.handle(dir_state, :enter)
+  end
 end

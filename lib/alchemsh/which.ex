@@ -3,6 +3,7 @@ defmodule Alchemsh.Which do
 
   @builtins ~w(
     cd pwd pushd popd dirs z export unset alias unalias abbr unabbr
+    trust untrust allow deny
     history jobs fg bg disown exit quit which type source help set command true false
   )
 

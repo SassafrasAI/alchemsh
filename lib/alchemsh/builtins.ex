@@ -19,6 +19,10 @@ defmodule Alchemsh.Builtins do
   def dispatch("unalias", args, ctx, _opts), do: unalias(args, ctx)
   def dispatch("abbr", args, ctx, _opts), do: abbr_cmd(args, ctx)
   def dispatch("unabbr", args, ctx, _opts), do: unabbr_cmd(args, ctx)
+  def dispatch("trust", args, ctx, _opts), do: trust_cmd(args, ctx)
+  def dispatch("allow", args, ctx, _opts), do: trust_cmd(args, ctx)
+  def dispatch("untrust", args, ctx, _opts), do: untrust_cmd(args, ctx)
+  def dispatch("deny", args, ctx, _opts), do: untrust_cmd(args, ctx)
   def dispatch("history", args, ctx, _opts), do: history(args, ctx)
   def dispatch("jobs", _args, ctx, _opts), do: jobs(ctx)
   def dispatch("fg", args, ctx, _opts), do: fg(args, ctx)
@@ -52,6 +56,7 @@ defmodule Alchemsh.Builtins do
         ctx = %{ctx | cwd: target, oldpwd: old}
         ctx = ctx |> Context.put_env("PWD", target) |> Context.put_env("OLDPWD", old)
         ctx = run_chdir_hooks(ctx, old)
+        ctx = Alchemsh.AutoEnv.sync(ctx)
         {:ok, %Result{status: 0, out: ""}, ctx}
 
       {:error, reason} ->
@@ -206,6 +211,30 @@ defmodule Alchemsh.Builtins do
   defp unabbr_cmd(args, ctx) do
     ctx = %{ctx | abbrevs: Map.drop(ctx.abbrevs, args)}
     {:ok, %Result{}, ctx}
+  end
+
+  defp trust_cmd(["--list"], ctx) do
+    dirs = Alchemsh.AutoEnv.list_trusted(ctx)
+    out = if dirs == [], do: "", else: Enum.join(dirs, "\n") <> "\n"
+    ok(out, ctx)
+  end
+
+  defp trust_cmd([], ctx), do: do_trust(ctx.cwd || File.cwd!(), ctx)
+  defp trust_cmd([dir | _], ctx), do: do_trust(dir, ctx)
+
+  defp do_trust(dir, ctx) do
+    case Alchemsh.AutoEnv.trust(dir, ctx) do
+      {:ok, msg, ctx} -> ok(msg <> "\n", ctx)
+      {:error, msg, ctx} -> {:ok, %Result{status: 1, out: msg <> "\n"}, ctx}
+    end
+  end
+
+  defp untrust_cmd([], ctx), do: do_untrust(ctx.cwd || File.cwd!(), ctx)
+  defp untrust_cmd([dir | _], ctx), do: do_untrust(dir, ctx)
+
+  defp do_untrust(dir, ctx) do
+    {:ok, msg, ctx} = Alchemsh.AutoEnv.untrust(dir, ctx)
+    ok(msg <> "\n", ctx)
   end
 
   defp z_jump([], ctx) do
@@ -427,13 +456,15 @@ defmodule Alchemsh.Builtins do
     """
     alchemsh builtins:
       cd pwd pushd popd dirs z export unset alias unalias abbr unabbr
+      trust untrust allow deny
       jobs fg bg disown exit quit
       which type source history help set command
       true false
 
     Elixir runs as Elixir. Programs, pipes, and redirects run as a shell.
     $(cmd) and ~o(cmd) capture stdout. $[cmd] and ~x(cmd) run in the foreground.
-    Helpers: lines/1, from_json/1, to_json/1, table/1, glob/1, v/0, last_result/0.
+    Helpers: lines/1, from_json/1, to_json/1, table/1, glob/1, v/0, last_result/0,
+             ssh_run/2, ssh_stream/2, ssh_map/2.
     """
   end
 end

@@ -70,7 +70,7 @@ echo hi > out.txt
 - **Starship prompt support**: auto-detects `starship` on `PATH` (passing exit status, duration, jobs, terminal width, path, and Vi keymap). Toggle with `set starship on|off|auto`, `Alchemsh.config(starship: false)`, or `ALCHEMSH_STARSHIP=0`.
 - **Live syntax highlighting** with color-coded shell vs. Elixir prompt marker (`> `).
 - **Fish-style autosuggestions** from history (`Right`/`End` accepts full suggestion, `Ctrl-Right`/`Alt-F` accepts one word).
-- **Reverse incremental history search** (`Ctrl-R`).
+- **Fuzzy history & directory pickers**: `Ctrl-R` opens a multi-line fuzzy history picker (`Ctrl-O` toggles current-directory filter, `Up`/`Down` selects, `Tab`/`Right` edits, `Enter` runs); `Alt-C` opens a fuzzy directory jumper over frecent + local directories.
 - **Multi-line editing, bracketed paste & Vi mode** (`Alt-Enter`/`Shift-Enter` inserts a newline; `Up`/`Down` navigates lines before walking history; `Ctrl-C` cancels multi-line input and interrupts runaway Elixir evaluations; `Alchemsh.config(vi_mode: true)` enables Vi normal/insert mode).
 - **Live `SIGWINCH` resize redraw** and full terminal job control (`Ctrl-Z`, `jobs`, `fg`, `bg`, `disown`), with native C multi-stage `pipe()`/`dup2()` pipelines and fd redirects.
 - **Context-aware tab completion & interactive menu**: press `Tab` repeatedly (or arrows/`Shift-Tab`) to highlight and pick candidates across cached `$PATH` commands, `git` subcommands and branches/tags, `mix` tasks, `ssh` hosts, `cd` directories only, `kill` PIDs, `$VAR`/`${VAR}`, `--help` flags, Elixir modules/functions, and bound map/struct keys (`ctx.<Tab>`).
@@ -102,6 +102,40 @@ Alchemsh.alias("ll", "ls -la")
 Alchemsh.prompt(fn ctx -> "#{ctx.cwd} [#{ctx.last_status}]" end)
 Alchemsh.on_chdir(fn ctx, _old -> ctx end)
 ```
+
+## Hex Packages, Portable SSH, and Project Auto-Env
+
+### Hex and Local Path Dependencies
+Load Hex packages or local Mix projects into interactive sessions, aliases, `init.exs`, or scripts with automatic caching under `~/.cache/alchemsh/deps`:
+
+```elixir
+Alchemsh.deps([
+  {:req, "~> 0.5"},
+  {:entityfingerprint, path: "/var/tank/projects/open_source/entityfingerprint"}
+])
+```
+
+`Mix.install/2` also works directly in scripts and interactive sessions.
+
+### Portable SSH and Multi-Host Helpers
+Bring `alchemsh` plus your `init.exs` and plugins to any remote host:
+
+```sh
+alchemsh ssh user@host
+alchemsh ssh -p 2222 --no-config user@host
+alchemsh ssh --bundle /tmp/alchemsh-bundle.tar.gz
+```
+
+From Elixir (with automatic SSH ControlMaster multiplexing):
+
+```elixir
+ssh_run("prod", "uptime")
+ssh_stream("prod", "journalctl -n 50") |> Enum.take(10)
+ssh_map(["web1", "web2"], "uname -r") |> table() |> IO.puts()
+```
+
+### Trusted Project Auto-Env (`direnv` built in)
+When you `cd` into a directory containing `.env` or `.alchemsh.exs`, `alchemsh` notifies you without executing untrusted files. Run `trust` (or `allow`) to approve that directory's content SHA-256 hash; leaving the directory automatically restores prior env vars and aliases (`untrust` / `deny` revokes, `trust --list` shows trusted dirs).
 
 ## Testing
 

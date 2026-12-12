@@ -11,6 +11,8 @@ defmodule Alchemsh.Editor do
             cursor: 0,
             history: [],
             history_tuple: {},
+            history_meta: [],
+            cwd: "",
             index: nil,
             draft: "",
             search: nil,
@@ -21,7 +23,84 @@ defmodule Alchemsh.Editor do
 
   def new(history \\ [], opts \\ []) when is_list(history) do
     vi = Keyword.get(opts, :vi_mode, false)
-    %__MODULE__{history: history, history_tuple: List.to_tuple(history), vi_mode: vi, mode: :insert}
+    meta = Keyword.get(opts, :history_meta, [])
+    cwd = Keyword.get(opts, :cwd, "")
+
+    %__MODULE__{
+      history: history,
+      history_tuple: List.to_tuple(history),
+      history_meta: meta,
+      cwd: cwd,
+      vi_mode: vi,
+      mode: :insert
+    }
+  end
+
+  @doc """
+  Open the interactive fuzzy directory picker (Alt-C) over `dirs`.
+  """
+  def open_dir_picker(%__MODULE__{} = state, dirs) when is_list(dirs) do
+    unique_dirs = Enum.uniq(dirs)
+
+    search = %{
+      kind: :dir,
+      query: "",
+      matches: Enum.take(unique_dirs, 8),
+      selected: 0,
+      cwd_only: false,
+      saved_buffer: state.buffer,
+      saved_cursor: state.cursor,
+      pool: unique_dirs
+    }
+
+    %{state | search: search, menu: nil}
+  end
+
+  @doc """
+  Fuzzy match score (higher is better, `nil` means no match).
+  Supports multi-term space-separated queries and subsequence matching.
+  """
+  def fuzzy_score(text, query) when is_binary(text) and is_binary(query) do
+    q = String.trim(query)
+
+    if q == "" do
+      0
+    else
+      t_down = String.downcase(text)
+      terms = String.split(String.downcase(q), ~r/\s+/, trim: true)
+
+      Enum.reduce_while(terms, 0, fn term, acc ->
+        case score_term(t_down, term) do
+          nil -> {:halt, nil}
+          s -> {:cont, acc + s}
+        end
+      end)
+    end
+  end
+
+  defp score_term(text, term) do
+    cond do
+      String.starts_with?(text, term) ->
+        1200 - byte_size(text)
+
+      String.contains?(text, term) ->
+        1000 - byte_size(text)
+
+      true ->
+        subsequence_score(text, term, 0, 0, false)
+    end
+  end
+
+  defp subsequence_score(_text, "", score, _pos, _run), do: score
+  defp subsequence_score("", _term, _score, _pos, _run), do: nil
+
+  defp subsequence_score(<<c::utf8, trest::binary>>, <<c::utf8, qrest::binary>>, score, pos, run) do
+    bonus = if run, do: 15, else: 5
+    subsequence_score(trest, qrest, score + bonus, pos + 1, true)
+  end
+
+  defp subsequence_score(<<_::utf8, trest::binary>>, term, score, pos, _run) do
+    subsequence_score(trest, term, score - 1, pos + 1, false)
   end
 
   @doc """
@@ -82,35 +161,85 @@ defmodule Alchemsh.Editor do
     end
   end
 
-  # Reverse incremental search mode (Ctrl-R)
-  def handle(%__MODULE__{search: %{query: query, match_idx: idx, saved_buffer: saved}} = state, action) do
+  # Fuzzy history / directory picker mode (Ctrl-R / Alt-C)
+  def handle(
+        %__MODULE__{
+          search:
+            %{
+              kind: kind,
+              query: query,
+              matches: matches,
+              selected: sel,
+              saved_buffer: saved,
+              saved_cursor: saved_c
+            } = s
+        } = state,
+        action
+      ) do
+    count = length(matches)
+
     case action do
-      :search ->
-        start = if idx, do: idx - 1, else: tuple_size(state.history_tuple) - 1
-        update_search(state, query, start)
+      a when a in [:search, :down] ->
+        if count == 0 do
+          state
+        else
+          next = rem(sel + 1, count)
+          apply_picker_selection(state, %{s | selected: next})
+        end
+
+      :up ->
+        if count == 0 do
+          state
+        else
+          next = rem(sel - 1 + count, count)
+          apply_picker_selection(state, %{s | selected: next})
+        end
+
+      :toggle_filter when kind == :history ->
+        refresh_picker(state, %{s | cwd_only: not s.cwd_only})
 
       {:insert, text} ->
-        new_query = query <> text
-        start = idx || tuple_size(state.history_tuple) - 1
-        update_search(state, new_query, start)
+        refresh_picker(state, %{s | query: query <> text, selected: 0})
 
       :backspace ->
-        new_query =
-          if query == "", do: "", else: String.slice(query, 0, String.length(query) - 1)
-
-        update_search(state, new_query, tuple_size(state.history_tuple) - 1)
+        new_q = if query == "", do: "", else: String.slice(query, 0, String.length(query) - 1)
+        refresh_picker(state, %{s | query: new_q, selected: 0})
 
       :enter ->
-        {:submit, state.buffer}
+        chosen = Enum.at(matches, sel)
 
-      action when action in [:cancel, :escape] ->
-        %{state | buffer: saved, cursor: String.length(saved), search: nil}
+        case {kind, chosen} do
+          {:dir, nil} ->
+            %{state | buffer: saved, cursor: saved_c, search: nil}
+
+          {:dir, dir} ->
+            {:submit, "cd " <> Alchemsh.Quote.sh(dir)}
+
+          {:history, nil} ->
+            {:submit, state.buffer}
+
+          {:history, cmd} ->
+            {:submit, cmd}
+        end
+
+      a when a in [:tab, :right] ->
+        case {kind, Enum.at(matches, sel)} do
+          {:dir, dir} when is_binary(dir) ->
+            line = "cd " <> Alchemsh.Quote.sh(dir)
+            %{state | buffer: line, cursor: String.length(line), search: nil}
+
+          {:history, cmd} when is_binary(cmd) ->
+            %{state | buffer: cmd, cursor: String.length(cmd), search: nil}
+
+          _ ->
+            %{state | search: nil}
+        end
+
+      a when a in [:cancel, :escape, :eof] ->
+        %{state | buffer: saved, cursor: saved_c, search: nil}
 
       :interrupt ->
         %{state | buffer: "", cursor: 0, index: nil, draft: "", search: nil}
-
-      :eof ->
-        %{state | buffer: saved, cursor: String.length(saved), search: nil}
 
       other ->
         handle(%{state | search: nil}, other)
@@ -128,8 +257,18 @@ defmodule Alchemsh.Editor do
   end
 
   def handle(%__MODULE__{} = state, :search) do
-    search = %{query: "", match_idx: nil, saved_buffer: state.buffer}
-    %{state | search: search}
+    s = %{
+      kind: :history,
+      query: "",
+      matches: [],
+      selected: 0,
+      cwd_only: false,
+      saved_buffer: state.buffer,
+      saved_cursor: state.cursor,
+      pool: nil
+    }
+
+    refresh_picker(state, s)
   end
 
   def handle(%__MODULE__{} = state, {:insert, text}) do
@@ -297,7 +436,9 @@ defmodule Alchemsh.Editor do
   def handle(%__MODULE__{buffer: ""} = state, :eof), do: {:eof, state}
   def handle(state, :eof), do: handle(state, :delete)
   def handle(state, :enter), do: {:submit, state.buffer}
-  def handle(state, action) when action in [:ignore, :clear, :cancel, :escape, :shift_tab], do: state
+  def handle(state, action)
+      when action in [:ignore, :clear, :cancel, :escape, :shift_tab, :dir_picker, :toggle_filter],
+      do: state
 
   def handle(state, :up) do
     case move_line_up(state) do
@@ -500,34 +641,58 @@ defmodule Alchemsh.Editor do
     %{state | buffer: head <> tail, cursor: String.length(head)}
   end
 
-  defp update_search(state, query, start_idx) do
-    found = find_history_backwards(state.history_tuple, query, start_idx)
+  defp refresh_picker(state, %{kind: :dir, pool: pool, query: q} = s) do
+    matches = rank_fuzzy(pool, q, 8)
+    s = %{s | matches: matches, selected: 0}
+    %{state | search: s}
+  end
 
-    case found do
+  defp refresh_picker(state, %{kind: :history, query: q, cwd_only: cwd_only} = s) do
+    pool = history_pool(state, cwd_only)
+    matches = rank_fuzzy(pool, q, 8)
+    apply_picker_selection(state, %{s | matches: matches, selected: 0})
+  end
+
+  defp apply_picker_selection(state, %{kind: :history, matches: matches, selected: sel} = s) do
+    case Enum.at(matches, sel) do
       nil ->
-        %{state | search: %{state.search | query: query, match_idx: nil}}
+        %{state | search: s}
 
-      {idx, entry} ->
-        %{
-          state
-          | buffer: entry,
-            cursor: String.length(entry),
-            search: %{state.search | query: query, match_idx: idx}
-        }
+      cmd ->
+        %{state | buffer: cmd, cursor: String.length(cmd), search: s}
     end
   end
 
-  defp find_history_backwards(_tuple, "", _idx), do: nil
-  defp find_history_backwards(_tuple, _query, idx) when idx < 0, do: nil
+  defp apply_picker_selection(state, s), do: %{state | search: s}
 
-  defp find_history_backwards(tuple, query, idx) do
-    entry = elem(tuple, idx)
+  defp history_pool(state, true) when state.history_meta != [] and state.cwd != "" do
+    state.history_meta
+    |> Enum.filter(&(&1["cwd"] == state.cwd))
+    |> Enum.map(& &1["cmd"])
+    |> Enum.reverse()
+    |> Enum.uniq()
+  end
 
-    if String.contains?(entry, query) do
-      {idx, entry}
-    else
-      find_history_backwards(tuple, query, idx - 1)
-    end
+  defp history_pool(state, _cwd_only) do
+    state.history
+    |> Enum.reverse()
+    |> Enum.uniq()
+  end
+
+  defp rank_fuzzy(pool, "", limit), do: Enum.take(pool, limit)
+
+  defp rank_fuzzy(pool, query, limit) do
+    pool
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {item, recency_idx} ->
+      case fuzzy_score(item, query) do
+        nil -> []
+        score -> [{score, -recency_idx, item}]
+      end
+    end)
+    |> Enum.sort_by(fn {score, recency, _item} -> {-score, -recency} end)
+    |> Enum.take(limit)
+    |> Enum.map(&elem(&1, 2))
   end
 
   defp split(state), do: String.split_at(state.buffer, state.cursor)
