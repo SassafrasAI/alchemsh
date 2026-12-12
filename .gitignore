@@ -1,0 +1,7 @@
+/_build/
+/deps/
+/priv/alchemsh_exec
+/alchemsh
+erl_crash.dump
+/tmp/
+*.ez

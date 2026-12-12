@@ -1,0 +1,271 @@
+defmodule Alchemsh.Builtins do
+  @moduledoc false
+
+  alias Alchemsh.Context
+  alias Alchemsh.Result
+  alias Alchemsh.Which
+
+  def dispatch(name, args, ctx, opts \\ [])
+
+  def dispatch("cd", args, ctx, _opts), do: cd(args, ctx)
+  def dispatch("pwd", _args, ctx, _opts), do: ok((ctx.cwd || "") <> "\n", ctx)
+  def dispatch("export", args, ctx, _opts), do: export(args, ctx)
+  def dispatch("unset", args, ctx, _opts), do: unset(args, ctx)
+  def dispatch("alias", args, ctx, _opts), do: alias_cmd(args, ctx)
+  def dispatch("unalias", args, ctx, _opts), do: unalias(args, ctx)
+  def dispatch("history", _args, ctx, _opts), do: history(ctx)
+  def dispatch("jobs", _args, ctx, _opts), do: jobs(ctx)
+  def dispatch("fg", args, ctx, _opts), do: fg(args, ctx)
+  def dispatch("bg", args, ctx, _opts), do: bg(args, ctx)
+  def dispatch("disown", args, ctx, _opts), do: disown(args, ctx)
+  def dispatch("exit", args, ctx, _opts), do: quit(args, ctx)
+  def dispatch("quit", args, ctx, _opts), do: quit(args, ctx)
+  def dispatch("which", args, ctx, _opts), do: which(args, ctx)
+  def dispatch("type", args, ctx, _opts), do: type_cmd(args, ctx)
+  def dispatch("source", args, ctx, _opts), do: source(args, ctx)
+  def dispatch("help", _args, ctx, _opts), do: ok(help_text(), ctx)
+  def dispatch("set", args, ctx, _opts), do: set_cmd(args, ctx)
+  def dispatch("command", args, ctx, opts), do: command(args, ctx, opts)
+  def dispatch("true", _args, ctx, _opts), do: {:ok, %Result{status: 0}, ctx}
+  def dispatch("false", _args, ctx, _opts), do: {:ok, %Result{status: 1}, ctx}
+  def dispatch(name, _args, ctx, _opts), do: {:error, "unknown builtin: #{name}", ctx}
+
+  defp cd([], ctx), do: cd([Which.home(ctx)], ctx)
+  defp cd(["-"], ctx), do: cd([ctx.oldpwd || ctx.cwd], ctx)
+
+  defp cd([_one, _two | _], ctx) do
+    {:ok, %Result{status: 1, out: "cd: too many arguments\n"}, ctx}
+  end
+
+  defp cd([path], ctx) do
+    target = Which.expand_path(path, ctx)
+
+    case File.cd(target) do
+      :ok ->
+        ctx = %{ctx | cwd: target, oldpwd: ctx.cwd || target}
+        ctx = ctx |> Context.put_env("PWD", target) |> Context.put_env("OLDPWD", ctx.oldpwd)
+        {:ok, %Result{status: 0, out: ""}, ctx}
+
+      {:error, reason} ->
+        {:ok, %Result{status: 1, out: "cd: #{path}: #{:file.format_error(reason)}\n"}, ctx}
+    end
+  end
+
+  defp export([], ctx) do
+    out =
+      ctx.env
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {key, value} ->
+        "export #{key}=#{Context.export_string(key, value)}"
+      end)
+
+    ok(if(out == "", do: "", else: out <> "\n"), ctx)
+  end
+
+  defp export(args, ctx) do
+    ctx =
+      Enum.reduce(args, ctx, fn arg, ctx ->
+        case String.split(arg, "=", parts: 2) do
+          [name, value] when name != "" -> Context.put_env(ctx, name, value)
+          [name] when name != "" -> Context.put_env(ctx, name, Context.get_env(ctx, name) || "")
+          _ -> ctx
+        end
+      end)
+
+    {:ok, %Result{}, ctx}
+  end
+
+  defp unset(args, ctx) do
+    ctx = Enum.reduce(args, ctx, &Context.delete_env(&2, &1))
+    {:ok, %Result{}, ctx}
+  end
+
+  defp alias_cmd([], ctx) do
+    out =
+      ctx.aliases
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {name, value} -> format_alias(name, value) end)
+
+    ok(newline(out), ctx)
+  end
+
+  defp alias_cmd([name], ctx) do
+    case Map.fetch(ctx.aliases, name) do
+      {:ok, value} -> ok(format_alias(name, value) <> "\n", ctx)
+      :error -> {:ok, %Result{status: 1, out: "alias: #{name}: not found\n"}, ctx}
+    end
+  end
+
+  defp alias_cmd([name | rest], ctx) do
+    ctx = %{ctx | aliases: Map.put(ctx.aliases, name, {:cmd, Enum.join(rest, " ")})}
+    {:ok, %Result{}, ctx}
+  end
+
+  defp unalias(args, ctx) do
+    ctx = %{ctx | aliases: Map.drop(ctx.aliases, args)}
+    {:ok, %Result{}, ctx}
+  end
+
+  defp history(ctx) do
+    out =
+      ctx.history
+      |> Enum.with_index(1)
+      |> Enum.map_join("\n", fn {line, index} ->
+        "#{String.pad_leading(Integer.to_string(index), 4)}  #{line}"
+      end)
+
+    ok(newline(out), ctx)
+  end
+
+  defp jobs(ctx) do
+    out =
+      Enum.map_join(ctx.jobs, "", fn job ->
+        "[#{job.id}]  #{job.state}  #{job.command}\n"
+      end)
+
+    ok(out, ctx)
+  end
+
+  defp fg(args, ctx), do: job_control(args, ctx, :foreground)
+  defp bg(args, ctx), do: job_control(args, ctx, :background)
+
+  defp job_control(args, ctx, mode) do
+    case find_job(args, ctx) do
+      nil ->
+        {:ok, %Result{status: 1, out: "no current job\n"}, ctx}
+
+      %{state: state} = job when state in [:stopped, :running] and mode == :foreground ->
+        Alchemsh.Proc.adopt(job, ctx, :foreground)
+
+      %{state: :stopped} = job when mode == :background ->
+        Alchemsh.Proc.adopt(job, ctx, :background)
+
+      job when mode == :background ->
+        {:ok, %Result{status: 0, out: "[#{job.id}] #{job.state}\n"}, ctx}
+
+      _job ->
+        {:ok, %Result{status: 1, out: "job is not stopped\n"}, ctx}
+    end
+  end
+
+  defp disown(args, ctx) do
+    case find_job(args, ctx) do
+      nil -> {:ok, %Result{status: 1, out: "no current job\n"}, ctx}
+      job -> {:ok, %Result{}, %{ctx | jobs: Enum.reject(ctx.jobs, &(&1.id == job.id))}}
+    end
+  end
+
+  defp find_job([], ctx) do
+    ctx.jobs |> Enum.reject(&(&1.state == :done)) |> List.last()
+  end
+
+  defp find_job([spec | _], ctx) do
+    id =
+      case Integer.parse(String.trim_leading(spec, "%")) do
+        {number, ""} -> number
+        _ -> nil
+      end
+
+    Enum.find(ctx.jobs, &(&1.id == id and &1.state != :done))
+  end
+
+  defp quit([], ctx), do: {:exit, ctx.last_status || 0, ctx}
+
+  defp quit([code | _], ctx) do
+    case Integer.parse(code) do
+      {number, ""} -> {:exit, number, ctx}
+      _ -> {:ok, %Result{status: 2, out: "exit: numeric argument required\n"}, ctx}
+    end
+  end
+
+  defp which([], ctx), do: {:ok, %Result{status: 1, out: "which: missing name\n"}, ctx}
+
+  defp which([name | _], ctx) do
+    cond do
+      Which.builtin?(name) ->
+        ok("#{name}: shell builtin\n", ctx)
+
+      Map.has_key?(ctx.aliases, name) ->
+        ok("#{name}: aliased to #{alias_target(ctx.aliases[name])}\n", ctx)
+
+      path = Which.find(name, ctx) ->
+        ok(path <> "\n", ctx)
+
+      true ->
+        {:ok, %Result{status: 1, out: "which: #{name}: not found\n"}, ctx}
+    end
+  end
+
+  defp type_cmd([], ctx), do: which([], ctx)
+  defp type_cmd(args, ctx), do: which(args, ctx)
+
+  defp source([], ctx), do: {:ok, %Result{status: 1, out: "source: missing file\n"}, ctx}
+
+  defp source([file | _], ctx) do
+    path = Which.expand_path(file, ctx)
+
+    case File.read(path) do
+      {:ok, body} ->
+        case Alchemsh.Engine.run_source(body, ctx, record: false) do
+          {:ok, _last, ctx} -> {:ok, %Result{status: ctx.last_status}, ctx}
+          {:error, message, ctx} -> {:error, message, ctx}
+          {:exit, code, ctx} -> {:exit, code, ctx}
+        end
+
+      {:error, reason} ->
+        {:ok, %Result{status: 1, out: "source: #{file}: #{:file.format_error(reason)}\n"}, ctx}
+    end
+  end
+
+  defp set_cmd([], ctx) do
+    flag = if ctx.config.auto_cd, do: "on", else: "off"
+    ok("auto_cd #{flag}\n", ctx)
+  end
+
+  defp set_cmd(["auto_cd", flag], ctx) when flag in ~w(on off true false) do
+    enabled = flag in ~w(on true)
+    {:ok, %Result{}, %{ctx | config: Map.put(ctx.config, :auto_cd, enabled)}}
+  end
+
+  defp set_cmd(_args, ctx) do
+    {:ok, %Result{status: 1, out: "set: usage: set auto_cd on|off\n"}, ctx}
+  end
+
+  defp command([], ctx, _opts) do
+    {:ok, %Result{status: 1, out: "command: usage: command name [args]\n"}, ctx}
+  end
+
+  defp command([name | args], ctx, opts) do
+    words = Enum.map([name | args], &lit/1)
+    redirects = Keyword.get(opts, :redirects, [])
+    cmd = %Alchemsh.Parser.Command{words: words, redirects: redirects}
+    Alchemsh.Executor.run_command(cmd, ctx, Keyword.put(opts, :aliases, false), nil)
+  end
+
+  defp lit(text), do: %Alchemsh.Parser.Word{parts: [{:lit, text}]}
+
+  defp format_alias(name, {:cmd, text}), do: "alias #{name} #{text}"
+  defp format_alias(name, {:fun, _}), do: "alias #{name} <function>"
+  defp format_alias(name, other), do: "alias #{name} #{inspect(other)}"
+
+  defp alias_target({:cmd, text}), do: text
+  defp alias_target({:fun, _}), do: "<function>"
+  defp alias_target(other), do: inspect(other)
+
+  defp ok(out, ctx), do: {:ok, %Result{status: 0, out: out}, ctx}
+  defp newline(""), do: ""
+  defp newline(text), do: text <> "\n"
+
+  defp help_text do
+    """
+    alchemsh builtins:
+      cd pwd export unset alias unalias
+      jobs fg bg disown exit quit
+      which type source history help set command
+      true false
+
+    Elixir runs as Elixir. Programs, pipes, and redirects run as a shell.
+    $(cmd) and ~o(cmd) capture stdout. $[cmd] and ~x(cmd) run in the foreground.
+    """
+  end
+end

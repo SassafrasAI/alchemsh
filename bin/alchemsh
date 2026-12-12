@@ -1,0 +1,35 @@
+#!/bin/sh
+# Job control has to start in this process. Erlang ports call setsid(), so a
+# helper started by the VM cannot own the terminal. When stdin is a terminal
+# and the helper is built, this script becomes that helper and the helper
+# starts the escript.
+set -e
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+helper=$root/priv/alchemsh_exec
+cache=${HOME:-/tmp}/.cache/alchemsh/alchemsh_exec
+escript=$root/alchemsh
+src=$root/c_src/alchemsh_exec.c
+
+if [ ! -x "$helper" ] && { [ ! -x "$cache" ] || [ "$src" -nt "$cache" ]; } && [ -f "$src" ] && command -v gcc >/dev/null 2>&1; then
+  mkdir -p "$(dirname "$cache")"
+  gcc -O2 -o "$cache" "$src" || true
+fi
+
+if [ -x "$helper" ]; then
+  exec_helper=$helper
+elif [ -x "$cache" ]; then
+  exec_helper=$cache
+else
+  exec_helper=
+fi
+
+if [ ! -x "$escript" ]; then
+  echo "alchemsh: build it first with: mix escript.build" >&2
+  exit 1
+fi
+
+if [ -n "$exec_helper" ] && [ -t 0 ]; then
+  exec "$exec_helper" --shell "$escript" "$@"
+fi
+
+exec "$escript" "$@"

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Interactive PTY end-to-end tests for bin/alchemsh."""
+
+import fcntl
+import os
+import pty
+import select
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(ROOT, "bin", "alchemsh")
+
+
+def set_winsize(fd, rows, cols):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+def main():
+    master, slave = pty.openpty()
+    set_winsize(master, 24, 80)
+
+    proc = subprocess.Popen(
+        [BIN, "--no-rc"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+        start_new_session=True,
+    )
+    os.close(slave)
+
+    def read_until(needle, timeout=6.0):
+        buf = b""
+        end = time.time() + timeout
+        while time.time() < end:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if r:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                if needle in buf:
+                    return buf
+        raise AssertionError(
+            f"Timed out waiting for {needle!r}; got:\n{buf.decode('utf-8', 'replace')}"
+        )
+
+    def send(data):
+        os.write(master, data)
+
+    try:
+        read_until(b"> ", timeout=8.0)
+        print("[OK] prompt started")
+
+        # 1. Bind a variable to verify context survives Ctrl-C later
+        send(b"saved_val = 77\r")
+        read_until(b"=> 77", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+        print("[OK] elixir binding")
+
+        # 2. Bracketed paste of a multi-line Elixir expression (should not submit mid-paste)
+        send(b"\x1b[200~fn ->\n  100 + 23\nend.()\x1b[201~\r")
+        read_until(b"=> 123", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+        print("[OK] bracketed multiline paste")
+
+        # 3. Live SIGWINCH resize while typing
+        send(b"echo resize")
+        time.sleep(0.1)
+        set_winsize(master, 30, 100)
+        time.sleep(0.1)
+        send(b"_ok\r")
+        read_until(b"resize_ok", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+        print("[OK] live SIGWINCH resize")
+
+        # 4. Ctrl-C interrupts an infinite Elixir loop and preserves prior context
+        send(b"Stream.cycle([1]) |> Enum.count()\r")
+        time.sleep(0.25)
+        send(b"\x03")
+        read_until(b"> ", timeout=5.0)
+        send(b"saved_val\r")
+        read_until(b"=> 77", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+        print("[OK] Ctrl-C interrupted infinite Elixir loop and preserved binding")
+
+        # 5. Focus event escape sequence + quoted keyword + splice
+        send(b"\x1b[Iecho \"at the end\" #{40 + 2}\r")
+        read_until(b"at the end 42", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+        print("[OK] focus escape + quoted keyword + splice")
+
+        # 6. Job control: sleep 30 -> Ctrl-Z -> jobs -> fg -> Ctrl-C
+        send(b"sleep 30\r")
+        time.sleep(0.25)
+        send(b"\x1a")
+        read_until(b"stopped", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+
+        send(b"jobs\r")
+        read_until(b"sleep 30", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+
+        send(b"fg\r")
+        time.sleep(0.2)
+        send(b"\x03")
+        read_until(b"> ", timeout=5.0)
+        print("[OK] job control (Ctrl-Z / jobs / fg / Ctrl-C)")
+
+        # 7. Clean exit
+        send(b"exit 0\r")
+        rc = proc.wait(timeout=5.0)
+        assert rc == 0, f"expected exit 0, got {rc}"
+        print("[OK] clean exit 0")
+    finally:
+        os.close(master)
+        if proc.poll() is None:
+            proc.kill()
+
+
+if __name__ == "__main__":
+    main()

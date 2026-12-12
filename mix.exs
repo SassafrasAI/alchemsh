@@ -1,0 +1,21 @@
+defmodule Alchemsh.MixProject do
+  use Mix.Project
+
+  def project do
+    [
+      app: :alchemsh,
+      version: "0.1.0",
+      elixir: "~> 1.15",
+      start_permanent: Mix.env() == :prod,
+      deps: [],
+      escript: [main_module: Alchemsh.CLI, name: "alchemsh"],
+      description: "An Elixir-powered Unix shell"
+    ]
+  end
+
+  def application do
+    [
+      extra_applications: [:iex, :logger]
+    ]
+  end
+end

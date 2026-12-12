@@ -1,0 +1,170 @@
+defmodule Alchemsh.EngineTest do
+  use ExUnit.Case
+
+  alias Alchemsh.Classifier
+  alias Alchemsh.Context
+  alias Alchemsh.Engine
+  alias Alchemsh.Result
+
+  setup do
+    cwd = File.cwd!()
+
+    on_exit(fn ->
+      File.cd!(cwd)
+      System.delete_env("ALCHEMSH_TEST_FOO")
+    end)
+
+    {:ok, ctx: Context.new()}
+  end
+
+  test "elixir and shell share one session", %{ctx: ctx} do
+    assert :elixir = Classifier.classify("1 + 2", ctx)
+    assert :elixir = Classifier.classify("length([1, 2])", ctx)
+    assert :shell = Classifier.classify("echo -n hi", ctx)
+    assert {:continue, :elixir} = Classifier.classify("1 +", ctx)
+    assert {:continue, :shell} = Classifier.classify(~s/echo "hi/, ctx)
+
+    assert {:elixir, 3, ctx} = Engine.eval("1 + 2", ctx)
+    assert {:elixir, 42, ctx} = Engine.eval("x = 40 + 2", ctx)
+    assert {:elixir, 42, ctx} = Engine.eval("x", ctx)
+
+    assert {:elixir, _, ctx} = Engine.eval("import Enum, only: [map: 2]", ctx)
+    assert {:elixir, [2, 4], _ctx} = Engine.eval("map([1, 2], &(&1 * 2))", ctx)
+  end
+
+  test "runs programs, pipes, quotes, and logic", %{ctx: ctx} do
+    assert {:shell, %Result{status: 0, out: "hi\n"}, ctx} = Engine.eval("echo hi", ctx)
+    assert {:shell, %Result{out: "hello world\n"}, _} = Engine.eval(~s/echo "hello world"/, ctx)
+    assert {:shell, %Result{out: "$HOME\n"}, _} = Engine.eval("echo '$HOME'", ctx)
+
+    assert {:shell, %Result{status: 0, out: "HELLO\n"}, _} =
+             Engine.eval("echo hello | tr a-z A-Z", ctx)
+
+    assert {:shell, %Result{out: "a\nb\n"}, _} = Engine.eval("echo a && echo b", ctx)
+    assert {:shell, %Result{status: 1}, ctx} = Engine.eval("false && echo no", ctx)
+    assert ctx.last_status == 1
+    assert {:shell, %Result{status: 0, out: "yes\n"}, _} = Engine.eval("false || echo yes", ctx)
+    assert {:shell, %Result{out: "hi\n"}, _} = Engine.eval("echo hi # comment", ctx)
+  end
+
+  test "captures commands into elixir", %{ctx: ctx} do
+    assert {:elixir, "hi", _ctx} = Engine.eval("$(echo hi)", ctx)
+    assert {:elixir, "hi", _ctx} = Engine.eval("String.trim($(echo hi))", ctx)
+    assert {:elixir, "hi", _ctx} = Engine.eval("echo hi |> String.trim()", ctx)
+    assert {:elixir, "HI\n", _ctx} = Engine.eval("echo hi | String.upcase(input)", ctx)
+    assert {:elixir, "HI", _ctx} = Engine.eval("echo hi | &String.trim/1 | &String.upcase/1", ctx)
+  end
+
+  test "environment, status, aliases, and redirects", %{ctx: ctx} do
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("ALCHEMSH_TEST_FOO=bar", ctx)
+    assert Context.get_env(ctx, "ALCHEMSH_TEST_FOO") == "bar"
+    assert {:shell, %Result{out: "bar\n"}, ctx} = Engine.eval("echo $ALCHEMSH_TEST_FOO", ctx)
+    assert {:shell, %Result{out: "3\n"}, _} = Engine.eval("echo $?", %{ctx | last_status: 3})
+    assert is_list(Context.get_env(ctx, "PATH"))
+
+    dir = Path.join(System.tmp_dir!(), "alchemsh-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    file = Path.join(dir, "out.txt")
+    assert {:shell, %Result{status: 0}, _} = Engine.eval("echo hi > #{file}", ctx)
+    assert File.read!(file) == "hi\n"
+    File.rm_rf!(dir)
+
+    ctx = %{ctx | aliases: Map.put(ctx.aliases, "ll", {:cmd, "echo hello"})}
+    assert {:shell, %Result{out: "hello there\n"}, _} = Engine.eval("ll there", ctx)
+
+    ctx = %{
+      ctx
+      | aliases:
+          Map.put(ctx.aliases, "hi", {:fun, fn %{args: args} -> Enum.join(args, ",") <> "\n" end})
+    }
+
+    assert {:shell, %Result{out: "a,b\n"}, _} = Engine.eval("hi a b", ctx)
+  end
+
+  test "changes directory and expands globs from that directory", %{ctx: ctx} do
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("cd /tmp", ctx)
+    assert ctx.cwd == "/tmp"
+    assert File.cwd!() == "/tmp"
+
+    dir = Path.join(System.tmp_dir!(), "alchemsh-glob-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "a.txt"), "1")
+    File.write!(Path.join(dir, "b.txt"), "2")
+    File.cd!(dir)
+    ctx = %{ctx | cwd: dir}
+
+    assert {:shell, %Result{status: 0, out: out}, ctx} = Engine.eval("echo *.txt", ctx)
+    assert out =~ "a.txt"
+    assert out =~ "b.txt"
+
+    nested = Path.join(dir, "inbox")
+    File.mkdir_p!(nested)
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval(nested, ctx)
+    assert ctx.cwd == nested
+    File.rm_rf!(dir)
+  end
+
+  test "replays bang history and sigils", %{ctx: ctx} do
+    ctx = %{ctx | history: ["echo hi"]}
+    assert {:shell, %Result{out: "hi\n"}, ctx} = Engine.eval("!!", ctx)
+    assert List.last(ctx.history) == "echo hi"
+    assert {:elixir, "hi", _} = Engine.eval("~o(echo hi)", ctx)
+  end
+
+  test "continues a multiline elixir block", %{ctx: ctx} do
+    assert {:continue, :elixir, ctx} = Engine.eval("fn ->", ctx)
+    assert {:elixir, 1, _} = Engine.eval("fn ->\n  1\nend.()", ctx)
+  end
+
+  test "classifies long flags, quoted keywords, operators, semicolons, and auto_cd", %{ctx: ctx} do
+    assert :shell = Classifier.classify("ls --all", ctx)
+    assert :shell = Classifier.classify("cat foo/bar", ctx)
+    assert :shell = Classifier.classify("echo hi > out.txt", ctx)
+    assert :shell = Classifier.classify(~s/echo "at the end"/, ctx)
+    assert :shell = Classifier.classify(~s/echo "a |> b"/, ctx)
+    assert :shell = Classifier.classify(~s/echo "do: 1"/, ctx)
+    assert :shell = Classifier.classify("echo a; echo b", ctx)
+    assert :elixir = Classifier.classify("a = 1; a + 2", ctx)
+
+    assert {:shell, %Result{out: "at the end\n"}, _} = Engine.eval(~s/echo "at the end"/, ctx)
+    assert {:shell, %Result{out: "a\nb\n"}, _} = Engine.eval("echo a; echo b", ctx)
+    assert {:elixir, 3, _} = Engine.eval("a = 1; a + 2", ctx)
+
+    # Direct exec fast path avoids /bin/sh for simple single commands
+    assert {:shell, %Result{status: 0, out: "hi\n", argv: ["echo", "hi"]}, _} =
+             Engine.eval("echo hi", ctx)
+  end
+
+  test "expands unquoted substitutions, elixir splices, and quoted assigns", %{ctx: ctx} do
+    assert {:shell, %Result{out: "hi\n"}, ctx} = Engine.eval("echo $(echo hi)", ctx)
+    assert {:shell, %Result{out: "3\n"}, ctx} = Engine.eval("echo \#{1 + 2}", ctx)
+    assert {:shell, %Result{out: "a b\n"}, ctx} = Engine.eval(~s/echo @{["a", "b"]}/, ctx)
+    assert {:shell, %Result{out: "foo#bar\n"}, ctx} = Engine.eval("echo foo#bar", ctx)
+
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval(~s/ALCHEMSH_TEST_FOO="hello world"/, ctx)
+    assert Context.get_env(ctx, "ALCHEMSH_TEST_FOO") == "hello world"
+  end
+
+  test "auto_cd works for .. and nested relative directories", %{ctx: ctx} do
+    dir = Path.join(System.tmp_dir!(), "alchemsh-autocd-#{System.unique_integer([:positive])}")
+    nested = Path.join([dir, "sub", "leaf"])
+    File.mkdir_p!(nested)
+    File.cd!(dir)
+    ctx = %{ctx | cwd: dir}
+
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("sub/leaf", ctx)
+    assert ctx.cwd == nested
+
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("..", ctx)
+    assert ctx.cwd == Path.join(dir, "sub")
+
+    File.rm_rf!(dir)
+  end
+
+  test "history escapes and unescapes multiline entries" do
+    entry = "fn ->\n  1 + 2\nend"
+    escaped = Alchemsh.History.escape(entry)
+    refute String.contains?(escaped, "\n")
+    assert Alchemsh.History.unescape(escaped) == entry
+  end
+end
