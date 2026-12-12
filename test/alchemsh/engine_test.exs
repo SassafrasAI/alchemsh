@@ -220,4 +220,29 @@ defmodule Alchemsh.EngineTest do
     assert tbl =~ "name"
     assert tbl =~ "x"
   end
+
+  test "structured history filtering and z frecency jump", %{ctx: ctx} do
+    now = System.os_time(:second)
+
+    ctx = %{
+      ctx
+      | history: ["echo one", "false", "echo two"],
+        history_meta: [
+          %{"ts" => now - 10, "cwd" => "/tmp", "cmd" => "echo one", "status" => 0, "ms" => 5},
+          %{"ts" => now - 5, "cwd" => ctx.cwd, "cmd" => "false", "status" => 1, "ms" => 2},
+          %{"ts" => now, "cwd" => ctx.cwd, "cmd" => "echo two", "status" => 0, "ms" => 4}
+        ]
+    }
+
+    assert {:shell, %Result{out: out_failed}, ctx} = Engine.eval("history --failed", ctx)
+    assert out_failed =~ "false"
+    refute out_failed =~ "echo one"
+
+    assert {:shell, %Result{out: out_cwd}, ctx} = Engine.eval("history --cwd", ctx)
+    assert out_cwd =~ "echo two"
+    refute out_cwd =~ "echo one"
+
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("z tmp", ctx)
+    assert ctx.cwd == "/tmp"
+  end
 end

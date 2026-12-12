@@ -282,8 +282,17 @@ defmodule Alchemsh.Engine do
 
       true ->
         history = trim_history(ctx.history ++ [line])
-        ctx = %{ctx | history: history}
-        if opts[:save_history], do: Alchemsh.History.append(ctx, line), else: ctx
+
+        meta_entry = %{
+          "ts" => System.os_time(:second),
+          "cwd" => ctx.cwd || "",
+          "cmd" => line,
+          "status" => ctx.last_status || 0,
+          "ms" => ctx.last_duration_ms || 0
+        }
+
+        ctx = %{ctx | history: history, history_meta: trim_history(ctx.history_meta ++ [meta_entry])}
+        if opts[:save_history], do: Alchemsh.History.append(ctx, line, meta_entry), else: ctx
     end
   end
 

@@ -2,7 +2,7 @@ defmodule Alchemsh.Which do
   @moduledoc false
 
   @builtins ~w(
-    cd pwd pushd popd dirs export unset alias unalias abbr unabbr
+    cd pwd pushd popd dirs z export unset alias unalias abbr unabbr
     history jobs fg bg disown exit quit which type source help set command true false
   )
 

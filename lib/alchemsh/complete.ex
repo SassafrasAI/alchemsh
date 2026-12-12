@@ -1,21 +1,46 @@
 defmodule Alchemsh.Complete do
-  @moduledoc false
+  @moduledoc """
+  Context-aware tab completion for shell commands, flags, subcommands,
+  environment variables, paths, and Elixir modules/functions/map keys.
+  """
 
   alias Alchemsh.Context
   alias Alchemsh.Which
 
   @path_cache_key :alchemsh_complete_path_cache
   @path_cache_ttl_ms 5_000
+  @flags_cache_key :alchemsh_complete_flags_cache
+  @flags_cache_ttl_ms 60_000
+
+  @git_subcommands ~w(
+    add bisect blame branch checkout cherry-pick clean clone commit config diff
+    fetch grep init log merge mv pull push rebase remote reset restore revert
+    rm show stash status switch tag worktree
+  )
+
+  @git_branch_cmds MapSet.new(~w(checkout switch merge rebase branch diff log push pull show cherry-pick))
+
+  @mix_tasks ~w(
+    app.start clean compile credo deps.clean deps.compile deps.get deps.update
+    dialyzer do docs ecto.create ecto.drop ecto.migrate ecto.reset ecto.rollback
+    escript.build escript.install format help hex.info hex.outdated new
+    phx.routes phx.server release run test
+  )
 
   def candidates(buffer, cursor, ctx) when is_binary(buffer) and is_integer(cursor) do
     {head, _tail} = String.split_at(buffer, cursor)
     {prefix, token} = split_token(head)
 
     shell =
-      if command_position?(prefix) do
-        commands(token, ctx)
-      else
-        files(token, ctx)
+      cond do
+        String.starts_with?(token, "${") or String.starts_with?(token, "$") ->
+          env_vars(token, ctx)
+
+        command_position?(prefix) ->
+          commands(token, ctx)
+
+        true ->
+          contextual(prefix, token, ctx)
       end
 
     (shell ++ elixir(head, token, ctx))
@@ -33,7 +58,7 @@ defmodule Alchemsh.Complete do
   end
 
   defp commands(token, ctx) do
-    base = Which.builtins() ++ Map.keys(ctx.aliases)
+    base = Which.builtins() ++ Map.keys(ctx.aliases) ++ Map.keys(ctx.abbrevs)
 
     names =
       if token == "" do
@@ -43,6 +68,231 @@ defmodule Alchemsh.Complete do
       end
 
     Enum.filter(names, &String.starts_with?(&1, token))
+  end
+
+  defp contextual(prefix, token, ctx) do
+    cmd_words = active_command_words(prefix)
+
+    case cmd_words do
+      [cmd | args] ->
+        cond do
+          String.starts_with?(token, "-") ->
+            help_flags(cmd, ctx)
+
+          cmd in ["cd", "pushd"] ->
+            files(token, ctx, dirs_only: true)
+
+          cmd == "git" ->
+            complete_git(args, token, ctx)
+
+          cmd == "mix" and args == [] ->
+            complete_mix(ctx)
+
+          cmd in ["ssh", "scp"] and args == [] ->
+            ssh_hosts(ctx) ++ files(token, ctx)
+
+          cmd in ["fg", "bg", "disown"] ->
+            Enum.map(ctx.jobs, &"%#{&1.id}")
+
+          cmd == "unalias" ->
+            Map.keys(ctx.aliases)
+
+          cmd == "unabbr" ->
+            Map.keys(ctx.abbrevs)
+
+          cmd == "unset" ->
+            Map.keys(ctx.env)
+
+          cmd == "z" ->
+            Alchemsh.History.top_dirs(ctx, token)
+
+          true ->
+            files(token, ctx)
+        end
+
+      [] ->
+        files(token, ctx)
+    end
+  end
+
+  defp active_command_words(prefix) do
+    segment =
+      prefix
+      |> String.split(~r/(?:\|\||&&|\||;|\$\()/)
+      |> List.last()
+      |> to_string()
+      |> String.trim()
+
+    if segment == "", do: [], else: String.split(segment, ~r/\s+/, trim: true)
+  end
+
+  defp complete_git([], _token, _ctx), do: @git_subcommands
+
+  defp complete_git([sub | _], token, ctx) do
+    if MapSet.member?(@git_branch_cmds, sub) do
+      git_refs(ctx.cwd) ++ files(token, ctx)
+    else
+      files(token, ctx)
+    end
+  end
+
+  defp git_refs(nil), do: []
+
+  defp git_refs(cwd) do
+    case find_git_dir(cwd) do
+      nil ->
+        []
+
+      gitdir ->
+        heads = list_refs(Path.join(gitdir, "refs/heads"))
+        tags = list_refs(Path.join(gitdir, "refs/tags"))
+        packed = read_packed_refs(Path.join(gitdir, "packed-refs"))
+        Enum.uniq(heads ++ tags ++ packed)
+    end
+  end
+
+  defp find_git_dir(dir) do
+    git = Path.join(dir, ".git")
+
+    cond do
+      File.dir?(git) ->
+        git
+
+      File.regular?(git) ->
+        case File.read(git) do
+          {:ok, "gitdir: " <> rest} -> Path.expand(String.trim(rest), dir)
+          _ -> nil
+        end
+
+      dir == "/" or dir == "." ->
+        nil
+
+      true ->
+        find_git_dir(Path.dirname(dir))
+    end
+  end
+
+  defp list_refs(base, prefix \\ "") do
+    case File.ls(base) do
+      {:ok, names} ->
+        Enum.flat_map(names, fn name ->
+          full = Path.join(base, name)
+          rel = if prefix == "", do: name, else: prefix <> "/" <> name
+          if File.dir?(full), do: list_refs(full, rel), else: [rel]
+        end)
+
+      _ ->
+        []
+    end
+  end
+
+  defp read_packed_refs(path) do
+    case File.read(path) do
+      {:ok, text} ->
+        text
+        |> String.split("\n")
+        |> Enum.flat_map(fn line ->
+          case Regex.run(~r/^[0-9a-f]+\s+refs\/(?:heads|tags)\/(.+)$/, line) do
+            [_, ref] -> [String.trim(ref)]
+            _ -> []
+          end
+        end)
+
+      _ ->
+        []
+    end
+  end
+
+  defp complete_mix(ctx) do
+    local =
+      Path.wildcard(Path.join(ctx.cwd || ".", "lib/mix/tasks/*.ex"))
+      |> Enum.map(fn path ->
+        path |> Path.basename(".ex") |> String.replace("_", ".")
+      end)
+
+    Enum.uniq(@mix_tasks ++ local)
+  end
+
+  defp ssh_hosts(ctx) do
+    ssh_dir = Path.join(Which.home(ctx), ".ssh")
+
+    config_hosts =
+      case File.read(Path.join(ssh_dir, "config")) do
+        {:ok, text} ->
+          text
+          |> String.split("\n")
+          |> Enum.flat_map(fn line ->
+            case Regex.run(~r/^\s*Host\s+(.+)$/i, line) do
+              [_, rest] ->
+                rest
+                |> String.split(~r/\s+/, trim: true)
+                |> Enum.reject(&String.contains?(&1, ["*", "?", "!"]))
+
+              _ ->
+                []
+            end
+          end)
+
+        _ ->
+          []
+      end
+
+    Enum.uniq(config_hosts)
+  end
+
+  defp help_flags(cmd, ctx) do
+    case Which.find(cmd, ctx) do
+      nil ->
+        []
+
+      exe ->
+        now = System.monotonic_time(:millisecond)
+        cache = Process.get(@flags_cache_key, %{})
+
+        case Map.get(cache, exe) do
+          {exp, flags} when exp > now ->
+            flags
+
+          _ ->
+            flags = parse_help_flags(exe)
+            Process.put(@flags_cache_key, Map.put(cache, exe, {now + @flags_cache_ttl_ms, flags}))
+            flags
+        end
+    end
+  end
+
+  defp parse_help_flags(exe) do
+    task =
+      Task.async(fn ->
+        try do
+          {out, _status} = System.cmd(exe, ["--help"], stderr_to_stdout: true)
+
+          Regex.scan(~r/(?:^|[\s,\[])(--[a-zA-Z0-9][a-zA-Z0-9_-]*|-[a-zA-Z])\b/, out)
+          |> Enum.map(fn [_, flag] -> flag end)
+          |> Enum.uniq()
+        rescue
+          _ -> []
+        end
+      end)
+
+    case Task.yield(task, 250) || Task.shutdown(task, :brutal_kill) do
+      {:ok, flags} -> flags
+      _ -> []
+    end
+  end
+
+  defp env_vars(token, ctx) do
+    {lead, partial, suffix} =
+      case token do
+        "${" <> rest -> {"${", rest, "}"}
+        "$" <> rest -> {"$", rest, ""}
+        _ -> {"", token, ""}
+      end
+
+    ctx.env
+    |> Map.keys()
+    |> Enum.filter(&String.starts_with?(&1, partial))
+    |> Enum.map(&(lead <> &1 <> suffix))
   end
 
   defp path_names(ctx) do
@@ -69,7 +319,9 @@ defmodule Alchemsh.Complete do
     end
   end
 
-  defp files(token, ctx) do
+  defp files(token, ctx, opts \\ []) do
+    dirs_only = Keyword.get(opts, :dirs_only, false)
+
     expanded =
       case token do
         "" -> ctx.cwd
@@ -94,10 +346,16 @@ defmodule Alchemsh.Complete do
         names
         |> Enum.filter(&String.starts_with?(&1, base))
         |> Enum.reject(&(base == "" and String.starts_with?(&1, ".")))
-        |> Enum.map(fn name ->
+        |> Enum.flat_map(fn name ->
           absolute = Path.join(dir, name)
           shown = typed_dir <> name
-          if File.dir?(absolute), do: shown <> "/", else: shown
+          is_dir = File.dir?(absolute)
+
+          cond do
+            is_dir -> [shown <> "/"]
+            dirs_only -> []
+            true -> [shown]
+          end
         end)
 
       _ ->
@@ -133,6 +391,30 @@ defmodule Alchemsh.Complete do
         partial = to_string(name)
         lead = token_lead(token, partial)
         exports(mod, partial) |> Enum.map(&(lead <> &1))
+
+      {:dot, {:var, var_name}, name} ->
+        partial = to_string(name)
+        lead = token_lead(token, partial)
+        map_keys(var_name, partial, ctx) |> Enum.map(&(lead <> &1))
+
+      _ ->
+        []
+    end
+  rescue
+    _ -> []
+  end
+
+  defp map_keys(var_name, partial, ctx) do
+    atom = String.to_existing_atom(to_string(var_name))
+
+    case Keyword.fetch(ctx.binding, atom) do
+      {:ok, map} when is_map(map) ->
+        map
+        |> Map.keys()
+        |> Enum.filter(&is_atom/1)
+        |> Enum.reject(&(&1 == :__struct__))
+        |> Enum.map(&Atom.to_string/1)
+        |> Enum.filter(&String.starts_with?(&1, partial))
 
       _ ->
         []

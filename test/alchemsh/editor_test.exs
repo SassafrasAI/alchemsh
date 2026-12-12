@@ -134,4 +134,25 @@ defmodule Alchemsh.EditorTest do
     {:elixir, hl_ex} = Alchemsh.Highlight.highlight("Enum.map([1, 2], &(&1 + 1))", ctx)
     assert Regex.replace(~r/\e\[[0-9;]*m/, hl_ex, "") == "Enum.map([1, 2], &(&1 + 1))"
   end
+
+  test "context-aware completion for git, mix, env vars, cd dirs, flags, and map keys" do
+    ctx = Alchemsh.Context.new()
+    ctx = %{ctx | binding: [user: %{name: "alice", role: :admin}]}
+
+    assert "status" in Alchemsh.Complete.candidates("git st", 6, ctx)
+    assert "main" in Alchemsh.Complete.candidates("git checkout ma", 15, ctx)
+    assert "test" in Alchemsh.Complete.candidates("mix te", 6, ctx)
+    assert "$PATH" in Alchemsh.Complete.candidates("echo $PA", 8, ctx)
+    assert "${PATH}" in Alchemsh.Complete.candidates("echo ${PA", 9, ctx)
+    assert "user.name" in Alchemsh.Complete.candidates("user.na", 7, ctx)
+
+    # cd completes directories only (lib/ is a dir, mix.exs is a file)
+    cd_cands = Alchemsh.Complete.candidates("cd ", 3, ctx)
+    assert "lib/" in cd_cands
+    refute "mix.exs" in cd_cands
+
+    # Flag completion from --help
+    ls_flags = Alchemsh.Complete.candidates("ls --al", 7, ctx)
+    assert "--all" in ls_flags
+  end
 end

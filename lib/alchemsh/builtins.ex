@@ -12,13 +12,14 @@ defmodule Alchemsh.Builtins do
   def dispatch("pushd", args, ctx, _opts), do: pushd(args, ctx)
   def dispatch("popd", _args, ctx, _opts), do: popd(ctx)
   def dispatch("dirs", _args, ctx, _opts), do: dirs(ctx)
+  def dispatch("z", args, ctx, _opts), do: z_jump(args, ctx)
   def dispatch("export", args, ctx, _opts), do: export(args, ctx)
   def dispatch("unset", args, ctx, _opts), do: unset(args, ctx)
   def dispatch("alias", args, ctx, _opts), do: alias_cmd(args, ctx)
   def dispatch("unalias", args, ctx, _opts), do: unalias(args, ctx)
   def dispatch("abbr", args, ctx, _opts), do: abbr_cmd(args, ctx)
   def dispatch("unabbr", args, ctx, _opts), do: unabbr_cmd(args, ctx)
-  def dispatch("history", _args, ctx, _opts), do: history(ctx)
+  def dispatch("history", args, ctx, _opts), do: history(args, ctx)
   def dispatch("jobs", _args, ctx, _opts), do: jobs(ctx)
   def dispatch("fg", args, ctx, _opts), do: fg(args, ctx)
   def dispatch("bg", args, ctx, _opts), do: bg(args, ctx)
@@ -207,12 +208,48 @@ defmodule Alchemsh.Builtins do
     {:ok, %Result{}, ctx}
   end
 
-  defp history(ctx) do
+  defp z_jump([], ctx) do
+    dirs = Alchemsh.History.top_dirs(ctx, "")
+
+    if dirs == [] do
+      {:ok, %Result{status: 1, out: "z: no directory history yet\n"}, ctx}
+    else
+      ok(Enum.join(Enum.take(dirs, 15), "\n") <> "\n", ctx)
+    end
+  end
+
+  defp z_jump(args, ctx) do
+    query = Enum.join(args, " ")
+
+    case Alchemsh.History.top_dirs(ctx, query) do
+      [best | _] -> cd([best], ctx)
+      [] -> {:ok, %Result{status: 1, out: "z: no matching directory for #{query}\n"}, ctx}
+    end
+  end
+
+  defp history(args, ctx) do
+    {flags, rest} = Enum.split_with(args, &String.starts_with?(&1, "-"))
+    cwd_only = "--cwd" in flags
+    failed_only = "--failed" in flags
+    query = Enum.join(rest, " ")
+
+    entries =
+      if ctx.history_meta != [] do
+        ctx.history_meta
+      else
+        Enum.map(ctx.history, &%{"cmd" => &1, "cwd" => "", "status" => 0})
+      end
+
     out =
-      ctx.history
+      entries
       |> Enum.with_index(1)
-      |> Enum.map_join("\n", fn {line, index} ->
-        "#{String.pad_leading(Integer.to_string(index), 4)}  #{line}"
+      |> Enum.filter(fn {entry, _idx} ->
+        (not cwd_only or entry["cwd"] == ctx.cwd) and
+          (not failed_only or (entry["status"] || 0) != 0) and
+          (query == "" or String.contains?(entry["cmd"] || "", query))
+      end)
+      |> Enum.map_join("\n", fn {entry, index} ->
+        "#{String.pad_leading(Integer.to_string(index), 4)}  #{entry["cmd"]}"
       end)
 
     ok(newline(out), ctx)
@@ -360,7 +397,7 @@ defmodule Alchemsh.Builtins do
   defp help_text do
     """
     alchemsh builtins:
-      cd pwd pushd popd dirs export unset alias unalias abbr unabbr
+      cd pwd pushd popd dirs z export unset alias unalias abbr unabbr
       jobs fg bg disown exit quit
       which type source history help set command
       true false

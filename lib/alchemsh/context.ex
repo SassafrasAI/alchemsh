@@ -17,6 +17,7 @@ defmodule Alchemsh.Context do
             last_duration_ms: 0,
             dir_stack: [],
             history: [],
+            history_meta: [],
             jobs: [],
             next_job: 1,
             prompt_fn: nil,
