@@ -1,8 +1,10 @@
 defmodule Alchemsh.Editor do
   @moduledoc """
   Pure line-editor state. The REPL feeds it keys from `Alchemsh.Keys`.
+
   Supports single- and multi-line editing, fish-style history autosuggestions,
-  word navigation, and Ctrl-R reverse incremental search.
+  interactive tab completion menu, word navigation, Ctrl-R reverse incremental
+  search, and optional Vi editing mode (`vi_mode: true`).
   """
 
   defstruct buffer: "",
@@ -11,10 +13,15 @@ defmodule Alchemsh.Editor do
             history_tuple: {},
             index: nil,
             draft: "",
-            search: nil
+            search: nil,
+            menu: nil,
+            vi_mode: false,
+            mode: :insert,
+            pending_op: nil
 
-  def new(history \\ []) when is_list(history) do
-    %__MODULE__{history: history, history_tuple: List.to_tuple(history)}
+  def new(history \\ [], opts \\ []) when is_list(history) do
+    vi = Keyword.get(opts, :vi_mode, false)
+    %__MODULE__{history: history, history_tuple: List.to_tuple(history), vi_mode: vi, mode: :insert}
   end
 
   @doc """
@@ -22,6 +29,7 @@ defmodule Alchemsh.Editor do
   or `""` when none applies.
   """
   def suggestion(%__MODULE__{search: s}) when not is_nil(s), do: ""
+  def suggestion(%__MODULE__{menu: m}) when not is_nil(m), do: ""
   def suggestion(%__MODULE__{buffer: ""}), do: ""
 
   def suggestion(%__MODULE__{buffer: buf, cursor: cursor, history_tuple: tuple}) do
@@ -44,6 +52,33 @@ defmodule Alchemsh.Editor do
       String.slice(entry, len, String.length(entry) - len)
     else
       find_prefix_suggestion(tuple, buf, len, idx - 1)
+    end
+  end
+
+  # Interactive completion menu mode
+  def handle(%__MODULE__{menu: %{items: items, index: idx, orig_buffer: orig, orig_cursor: orig_c}} = state, action) do
+    count = length(items)
+
+    case action do
+      a when a in [:tab, :right, :down] ->
+        next = if idx == nil, do: 0, else: rem(idx + 1, count)
+        select_menu_item(state, items, next)
+
+      a when a in [:shift_tab, :left, :up] ->
+        next = if idx == nil, do: count - 1, else: rem(idx - 1 + count, count)
+        select_menu_item(state, items, next)
+
+      :enter ->
+        %{state | menu: nil}
+
+      a when a in [:escape, :cancel] ->
+        %{state | buffer: orig, cursor: orig_c, menu: nil}
+
+      :interrupt ->
+        %{state | buffer: "", cursor: 0, index: nil, draft: "", menu: nil}
+
+      other ->
+        handle(%{state | menu: nil}, other)
     end
   end
 
@@ -80,6 +115,16 @@ defmodule Alchemsh.Editor do
       other ->
         handle(%{state | search: nil}, other)
     end
+  end
+
+  # Vi normal mode
+  def handle(%__MODULE__{vi_mode: true, mode: :normal} = state, action) do
+    handle_vi_normal(state, action)
+  end
+
+  # Entering Vi normal mode on Esc when vi_mode is enabled
+  def handle(%__MODULE__{vi_mode: true, mode: :insert} = state, :escape) do
+    %{state | mode: :normal, pending_op: nil, cursor: max(state.cursor - 1, 0)}
   end
 
   def handle(%__MODULE__{} = state, :search) do
@@ -246,7 +291,7 @@ defmodule Alchemsh.Editor do
   def handle(state, :transpose), do: state
 
   def handle(state, :interrupt) do
-    %{state | buffer: "", cursor: 0, index: nil, draft: "", search: nil}
+    %{state | buffer: "", cursor: 0, index: nil, draft: "", search: nil, menu: nil, mode: :insert, pending_op: nil}
   end
 
   def handle(%__MODULE__{buffer: ""} = state, :eof), do: {:eof, state}
@@ -256,22 +301,68 @@ defmodule Alchemsh.Editor do
 
   def handle(state, :up) do
     case move_line_up(state) do
-      {:ok, moved} ->
-        moved
-
-      :boundary ->
-        history_up(state)
+      {:ok, moved} -> moved
+      :boundary -> history_up(state)
     end
   end
 
   def handle(state, :down) do
     case move_line_down(state) do
-      {:ok, moved} ->
-        moved
-
-      :boundary ->
-        history_down(state)
+      {:ok, moved} -> moved
+      :boundary -> history_down(state)
     end
+  end
+
+  defp handle_vi_normal(%__MODULE__{pending_op: :d} = state, {:insert, "d"}) do
+    %{state | buffer: "", cursor: 0, pending_op: nil}
+  end
+
+  defp handle_vi_normal(%__MODULE__{pending_op: :d} = state, {:insert, "w"}) do
+    %{handle(%{state | mode: :insert}, :kill_word_forward) | mode: :normal, pending_op: nil}
+  end
+
+  defp handle_vi_normal(%__MODULE__{pending_op: :c} = state, {:insert, "w"}) do
+    %{handle(%{state | mode: :insert}, :kill_word_forward) | mode: :insert, pending_op: nil}
+  end
+
+  defp handle_vi_normal(%__MODULE__{pending_op: :c} = state, {:insert, "c"}) do
+    %{state | buffer: "", cursor: 0, mode: :insert, pending_op: nil}
+  end
+
+  defp handle_vi_normal(%__MODULE__{pending_op: op} = state, _other) when not is_nil(op) do
+    %{state | pending_op: nil}
+  end
+
+  defp handle_vi_normal(state, {:insert, "i"}), do: %{state | mode: :insert}
+  defp handle_vi_normal(state, {:insert, "I"}), do: %{handle(%{state | mode: :insert}, :home) | mode: :insert}
+  defp handle_vi_normal(state, {:insert, "a"}), do: %{state | mode: :insert, cursor: min(state.cursor + 1, String.length(state.buffer))}
+  defp handle_vi_normal(state, {:insert, "A"}), do: %{state | mode: :insert, cursor: String.length(state.buffer)}
+  defp handle_vi_normal(state, {:insert, "h"}), do: %{state | cursor: max(state.cursor - 1, 0)}
+  defp handle_vi_normal(state, {:insert, "l"}), do: %{state | cursor: min(state.cursor + 1, max(String.length(state.buffer) - 1, 0))}
+  defp handle_vi_normal(state, {:insert, "k"}), do: %{handle(%{state | mode: :insert}, :up) | mode: :normal}
+  defp handle_vi_normal(state, {:insert, "j"}), do: %{handle(%{state | mode: :insert}, :down) | mode: :normal}
+  defp handle_vi_normal(state, {:insert, "w"}), do: %{handle(%{state | mode: :insert}, :word_right) | mode: :normal}
+  defp handle_vi_normal(state, {:insert, "b"}), do: %{handle(%{state | mode: :insert}, :word_left) | mode: :normal}
+  defp handle_vi_normal(state, {:insert, "0"}), do: %{handle(%{state | mode: :insert}, :home) | mode: :normal}
+  defp handle_vi_normal(state, {:insert, "$"}), do: %{state | cursor: max(String.length(state.buffer) - 1, 0)}
+  defp handle_vi_normal(state, {:insert, "x"}), do: %{handle(%{state | mode: :insert}, :delete) | mode: :normal}
+  defp handle_vi_normal(state, {:insert, "D"}), do: %{handle(%{state | mode: :insert}, :kill_end) | mode: :normal}
+  defp handle_vi_normal(state, {:insert, "C"}), do: %{handle(%{state | mode: :insert}, :kill_end) | mode: :insert}
+  defp handle_vi_normal(state, {:insert, "d"}), do: %{state | pending_op: :d}
+  defp handle_vi_normal(state, {:insert, "c"}), do: %{state | pending_op: :c}
+  defp handle_vi_normal(state, :enter), do: {:submit, state.buffer}
+  defp handle_vi_normal(state, :interrupt), do: handle(%{state | mode: :insert}, :interrupt)
+  defp handle_vi_normal(state, :eof), do: handle(%{state | mode: :insert}, :eof)
+  defp handle_vi_normal(state, :search), do: handle(%{state | mode: :insert}, :search)
+  defp handle_vi_normal(state, a) when a in [:left, :right, :up, :down, :home, :end],
+    do: %{handle(%{state | mode: :insert}, a) | mode: :normal}
+  defp handle_vi_normal(state, _), do: state
+
+  defp select_menu_item(state, items, next_idx) do
+    chosen = Enum.at(items, next_idx)
+    base = %{state | buffer: state.menu.orig_buffer, cursor: state.menu.orig_cursor}
+    updated = replace_token(base, chosen)
+    %{updated | menu: %{state.menu | index: next_idx}}
   end
 
   defp history_up(state) do
@@ -369,13 +460,14 @@ defmodule Alchemsh.Editor do
 
     case Enum.uniq(replacements) do
       [] ->
-        {state, []}
+        {%{state | menu: nil}, []}
 
       [one] ->
-        {replace_token(state, one), []}
+        {%{replace_token(state, one) | menu: nil}, []}
 
       many ->
-        common = common_prefix(many)
+        sorted = Enum.sort(many)
+        common = common_prefix(sorted)
 
         state =
           if String.length(common) > String.length(token) do
@@ -384,7 +476,14 @@ defmodule Alchemsh.Editor do
             state
           end
 
-        {state, Enum.sort(many)}
+        menu = %{
+          items: sorted,
+          index: nil,
+          orig_buffer: state.buffer,
+          orig_cursor: state.cursor
+        }
+
+        {%{state | menu: menu}, sorted}
     end
   end
 

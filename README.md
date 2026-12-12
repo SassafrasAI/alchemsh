@@ -70,9 +70,9 @@ echo hi > out.txt
 - **Live syntax highlighting** with color-coded shell vs. Elixir prompt marker (`> `).
 - **Fish-style autosuggestions** from history (`Right`/`End` accepts full suggestion, `Ctrl-Right`/`Alt-F` accepts one word).
 - **Reverse incremental history search** (`Ctrl-R`).
-- **Multi-line editing & bracketed paste** (`Alt-Enter`/`Shift-Enter` inserts a newline; `Up`/`Down` navigates lines before walking history; `Ctrl-C` cancels multi-line input and interrupts runaway Elixir evaluations).
-- **Live `SIGWINCH` resize redraw** and full terminal job control (`Ctrl-Z`, `jobs`, `fg`, `bg`, `disown`).
-- **Context-aware tab completion**: cached `$PATH` commands, commands after `|`/`&&`/`||`/`;`, `git` subcommands and branches/tags, `mix` tasks, `ssh` hosts, `cd` directories only, `$VAR`/`${VAR}`, `--help` flags, Elixir modules/functions, and bound map/struct keys (`ctx.<Tab>`).
+- **Multi-line editing, bracketed paste & Vi mode** (`Alt-Enter`/`Shift-Enter` inserts a newline; `Up`/`Down` navigates lines before walking history; `Ctrl-C` cancels multi-line input and interrupts runaway Elixir evaluations; `Alchemsh.config(vi_mode: true)` enables Vi normal/insert mode).
+- **Live `SIGWINCH` resize redraw** and full terminal job control (`Ctrl-Z`, `jobs`, `fg`, `bg`, `disown`), with native C multi-stage `pipe()`/`dup2()` pipelines and fd redirects.
+- **Context-aware tab completion & interactive menu**: press `Tab` repeatedly (or arrows/`Shift-Tab`) to highlight and pick candidates across cached `$PATH` commands, `git` subcommands and branches/tags, `mix` tasks, `ssh` hosts, `cd` directories only, `kill` PIDs, `$VAR`/`${VAR}`, `--help` flags, Elixir modules/functions, and bound map/struct keys (`ctx.<Tab>`).
 
 ## Builtins and History
 
@@ -95,7 +95,7 @@ Startup files (skipped with `--no-rc`):
 Available configuration functions inside `init.exs` or plugins:
 
 ```elixir
-Alchemsh.config(auto_cd: true, highlight: true, autosuggest: true, git_dirty: true)
+Alchemsh.config(auto_cd: true, highlight: true, autosuggest: true, git_dirty: true, vi_mode: false)
 Alchemsh.abbr("gs", "git status")
 Alchemsh.alias("ll", "ls -la")
 Alchemsh.prompt(fn ctx -> "#{ctx.cwd} [#{ctx.last_status}]" end)

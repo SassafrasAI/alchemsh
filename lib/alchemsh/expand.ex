@@ -29,6 +29,9 @@ defmodule Alchemsh.Expand do
     expand_word(%Word{parts: [{:raw, text}]}, ctx)
   end
 
+  @doc "Expand a double-quoted string or unquoted heredoc body."
+  def expand_dquote(text, ctx) when is_binary(text), do: expand_quoted(text, ctx)
+
   defp apply_tilde([{:raw, "~"} | rest], ctx) do
     [{:lit, Alchemsh.Which.home(ctx)} | rest]
   end

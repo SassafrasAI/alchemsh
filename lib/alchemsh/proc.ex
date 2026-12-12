@@ -21,6 +21,29 @@ defmodule Alchemsh.Proc do
     end
   end
 
+  def server_available? do
+    case System.get_env("ALCHEMSH_SERVER") do
+      path when is_binary(path) and path != "" -> true
+      _ -> false
+    end
+  end
+
+  def run_pipeline(stages, ctx, opts \\ []) when is_list(stages) do
+    mode = Keyword.get(opts, :mode, :foreground)
+    command = Keyword.get(opts, :command, "pipeline")
+    opcode = if mode == :background, do: 14, else: 13
+
+    case connect_server() do
+      nil ->
+        :fallback
+
+      sock ->
+        packet = pipeline_request(opcode, stages, ctx)
+        first_argv = case stages, do: ([%{argv: a} | _] -> a; _ -> [])
+        finish_server_launch(sock, packet, first_argv, command, ctx, mode)
+    end
+  end
+
   def run_direct(executable, argv, ctx, opts \\ [])
       when is_binary(executable) and is_list(argv) do
     mode = Keyword.get(opts, :mode, :foreground)
@@ -243,6 +266,31 @@ defmodule Alchemsh.Proc do
       Enum.map(argv, &field/1),
       <<length(env)::32-big>>,
       Enum.map(env, fn {key, value} -> [field(key), field(value)] end)
+    ]
+    |> IO.iodata_to_binary()
+  end
+
+  defp pipeline_request(opcode, stages, ctx) do
+    encoded_stages =
+      Enum.map(stages, fn %{exe: exe, argv: argv, redirs: redirs, env: extra_env} ->
+        env = merged_env(ctx, extra_env)
+
+        [
+          field(exe),
+          <<length(argv)::32-big>>,
+          Enum.map(argv, &field/1),
+          <<length(redirs)::32-big>>,
+          Enum.map(redirs, fn {kind_byte, target} -> [<<kind_byte>>, field(target)] end),
+          <<length(env)::32-big>>,
+          Enum.map(env, fn {key, value} -> [field(key), field(value)] end)
+        ]
+      end)
+
+    [
+      <<opcode>>,
+      field(ctx.cwd || File.cwd!()),
+      <<length(stages)::32-big>>,
+      encoded_stages
     ]
     |> IO.iodata_to_binary()
   end

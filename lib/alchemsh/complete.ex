@@ -94,6 +94,9 @@ defmodule Alchemsh.Complete do
           cmd in ["fg", "bg", "disown"] ->
             Enum.map(ctx.jobs, &"%#{&1.id}")
 
+          cmd == "kill" ->
+            Enum.map(ctx.jobs, &"%#{&1.id}") ++ kill_pids(token)
+
           cmd == "unalias" ->
             Map.keys(ctx.aliases)
 
@@ -211,6 +214,18 @@ defmodule Alchemsh.Complete do
       end)
 
     Enum.uniq(@mix_tasks ++ local)
+  end
+
+  defp kill_pids(token) do
+    case File.ls("/proc") do
+      {:ok, entries} ->
+        entries
+        |> Enum.filter(&(Regex.match?(~r/^\d+$/, &1) and String.starts_with?(&1, token)))
+        |> Enum.take(40)
+
+      _ ->
+        []
+    end
   end
 
   defp ssh_hosts(ctx) do

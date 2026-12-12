@@ -110,7 +110,22 @@ def main():
         read_until(b"> ", timeout=5.0)
         print("[OK] lazy streaming pipe in PTY")
 
-        # 7. Job control: sleep 30 -> Ctrl-Z -> jobs -> fg -> Ctrl-C
+        # 7. Native multi-stage C pipeline + heredoc in PTY
+        send(b"echo alpha beta gamma | tr a-z A-Z | wc -w\r")
+        read_until(b"3", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+        print("[OK] native multi-stage C pipeline")
+
+        send(b"cat <<EOF\r")
+        read_until(b"... ", timeout=5.0)
+        send(b"hello heredoc\r")
+        read_until(b"... ", timeout=5.0)
+        send(b"EOF\r")
+        read_until(b"hello heredoc", timeout=5.0)
+        read_until(b"> ", timeout=5.0)
+        print("[OK] interactive multi-line heredoc")
+
+        # 8. Job control: sleep 30 -> Ctrl-Z -> jobs -> fg -> Ctrl-C
         send(b"sleep 30\r")
         time.sleep(0.25)
         send(b"\x1a")

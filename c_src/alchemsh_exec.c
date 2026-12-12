@@ -1,4 +1,4 @@
-/* Job-control, raw-input, and signal helper for alchemsh.
+/* Job-control, native pipeline, raw-input, and signal helper for alchemsh.
  *
  * Erlang ports call setsid(), so a helper started as a port cannot own the
  * terminal. In --shell mode, this process stays in the user's session, launches
@@ -16,6 +16,8 @@
  *   opcode 10: get terminal window size via TIOCGWINSZ (no fork)
  *   opcode 11: raw tty input stream + live SIGWINCH events (no fork)
  *   opcode 12: watch SIGINT while Elixir code evaluates (no fork)
+ *   opcode 13: run foreground native multi-stage pipeline with fd redirects
+ *   opcode 14: run background native multi-stage pipeline with fd redirects
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -37,9 +39,29 @@
 #include <unistd.h>
 
 #define MAX_JOBS 256
+#define MAX_STAGES 32
+#define MAX_REDIRS 32
+
+struct redir_spec {
+  unsigned char kind;
+  char *target;
+};
+
+struct stage_spec {
+  char *exec_path;
+  char **argv;
+  struct redir_spec redirs[MAX_REDIRS];
+  int redir_count;
+  char **envp;
+};
 
 struct job {
-  pid_t pid;
+  pid_t pid; /* process group leader */
+  pid_t pids[MAX_STAGES];
+  int stage_status[MAX_STAGES];
+  int stage_count;
+  int alive_count;
+  int stopped_count;
   int conn;
   int fg;
   int stopped;
@@ -291,6 +313,16 @@ static void stop_int_watch(void) {
   }
 }
 
+static int read_u8(unsigned char **cursor, unsigned char *end, unsigned char *out) {
+  if (*cursor + 1 > end) {
+    return -1;
+  }
+
+  *out = **cursor;
+  *cursor += 1;
+  return 0;
+}
+
 static int read_u32(unsigned char **cursor, unsigned char *end, uint32_t *out) {
   uint32_t be;
 
@@ -342,12 +374,40 @@ static void free_strv(char **v) {
   free(v);
 }
 
-static int find_job_index(pid_t pid) {
+static void free_stage(struct stage_spec *st) {
+  int i;
+  free(st->exec_path);
+  free_strv(st->argv);
+  free_strv(st->envp);
+  for (i = 0; i < st->redir_count; i++) {
+    free(st->redirs[i].target);
+  }
+}
+
+static int find_job_index(pid_t pgid) {
   int i;
 
   for (i = 0; i < job_count; i++) {
-    if (jobs[i].pid == pid) {
+    if (jobs[i].pid == pgid) {
       return i;
+    }
+  }
+
+  return -1;
+}
+
+static int find_job_by_child(pid_t child, int *out_stage) {
+  int i;
+  int s;
+
+  for (i = 0; i < job_count; i++) {
+    for (s = 0; s < jobs[i].stage_count; s++) {
+      if (jobs[i].pids[s] == child) {
+        if (out_stage != NULL) {
+          *out_stage = s;
+        }
+        return i;
+      }
     }
   }
 
@@ -363,16 +423,128 @@ static void remove_job_index(int idx) {
   job_count--;
 }
 
-static int add_job(pid_t pid, int conn, int fg) {
-  if (job_count >= MAX_JOBS) {
+static int add_job_pids(pid_t pgid, const pid_t *pids, int stage_count, int conn, int fg) {
+  int s;
+
+  if (job_count >= MAX_JOBS || stage_count <= 0 || stage_count > MAX_STAGES) {
     return -1;
   }
 
-  jobs[job_count].pid = pid;
+  jobs[job_count].pid = pgid;
+  jobs[job_count].stage_count = stage_count;
+  jobs[job_count].alive_count = stage_count;
+  jobs[job_count].stopped_count = 0;
   jobs[job_count].conn = conn;
   jobs[job_count].fg = fg;
   jobs[job_count].stopped = 0;
+
+  for (s = 0; s < stage_count; s++) {
+    jobs[job_count].pids[s] = pids[s];
+    jobs[job_count].stage_status[s] = 0;
+  }
+
   job_count++;
+  return 0;
+}
+
+static int add_job(pid_t pid, int conn, int fg) {
+  return add_job_pids(pid, &pid, 1, conn, fg);
+}
+
+static int apply_redirs(const struct redir_spec *redirs, int count) {
+  int i;
+
+  for (i = 0; i < count; i++) {
+    int fd = -1;
+    unsigned char k = redirs[i].kind;
+    const char *target = redirs[i].target;
+
+    switch (k) {
+      case 1: /* < */
+        fd = open(target, O_RDONLY);
+        if (fd < 0) {
+          fprintf(stderr, "alchemsh: %s: %s\n", target, strerror(errno));
+          return -1;
+        }
+        dup2(fd, STDIN_FILENO);
+        close(fd);
+        break;
+
+      case 2: /* > */
+        fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) {
+          fprintf(stderr, "alchemsh: %s: %s\n", target, strerror(errno));
+          return -1;
+        }
+        dup2(fd, STDOUT_FILENO);
+        close(fd);
+        break;
+
+      case 3: /* >> */
+        fd = open(target, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd < 0) {
+          fprintf(stderr, "alchemsh: %s: %s\n", target, strerror(errno));
+          return -1;
+        }
+        dup2(fd, STDOUT_FILENO);
+        close(fd);
+        break;
+
+      case 4: /* 2> */
+        fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) {
+          fprintf(stderr, "alchemsh: %s: %s\n", target, strerror(errno));
+          return -1;
+        }
+        dup2(fd, STDERR_FILENO);
+        close(fd);
+        break;
+
+      case 5: /* 2>> */
+        fd = open(target, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd < 0) {
+          fprintf(stderr, "alchemsh: %s: %s\n", target, strerror(errno));
+          return -1;
+        }
+        dup2(fd, STDERR_FILENO);
+        close(fd);
+        break;
+
+      case 6: /* &> */
+        fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) {
+          fprintf(stderr, "alchemsh: %s: %s\n", target, strerror(errno));
+          return -1;
+        }
+        dup2(fd, STDOUT_FILENO);
+        dup2(fd, STDERR_FILENO);
+        close(fd);
+        break;
+
+      case 7: /* &>> */
+        fd = open(target, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd < 0) {
+          fprintf(stderr, "alchemsh: %s: %s\n", target, strerror(errno));
+          return -1;
+        }
+        dup2(fd, STDOUT_FILENO);
+        dup2(fd, STDERR_FILENO);
+        close(fd);
+        break;
+
+      case 8: /* 2>&1 */
+        dup2(STDOUT_FILENO, STDERR_FILENO);
+        break;
+
+      case 9: /* >&2 */
+        dup2(STDERR_FILENO, STDOUT_FILENO);
+        break;
+
+      default:
+        break;
+    }
+  }
+
   return 0;
 }
 
@@ -421,6 +593,114 @@ static pid_t spawn_async(const char *exec_path, char **argv, const char *cwd, ch
   }
 
   return pid;
+}
+
+static int spawn_pipeline(const struct stage_spec *stages, int count, const char *cwd, int fg,
+                          pid_t *out_pgid, pid_t *out_pids) {
+  int pipes[MAX_STAGES][2];
+  int i;
+  pid_t pgid = 0;
+
+  for (i = 0; i < count - 1; i++) {
+    if (pipe(pipes[i]) < 0) {
+      int j;
+      perror("alchemsh: pipe");
+      for (j = 0; j < i; j++) {
+        close(pipes[j][0]);
+        close(pipes[j][1]);
+      }
+      return -1;
+    }
+    set_cloexec(pipes[i][0]);
+    set_cloexec(pipes[i][1]);
+  }
+
+  for (i = 0; i < count; i++) {
+    pid_t pid = fork();
+
+    if (pid < 0) {
+      int j;
+      perror("alchemsh: fork");
+      for (j = i; j < count - 1; j++) {
+        close(pipes[j][0]);
+        close(pipes[j][1]);
+      }
+      if (i > 0) {
+        close(pipes[i - 1][0]);
+      }
+      return -1;
+    }
+
+    if (pid == 0) {
+      pid_t target_pgid = (pgid == 0) ? getpid() : pgid;
+      int j;
+
+      (void)setpgid(0, target_pgid);
+      signal(SIGTTOU, SIG_IGN);
+
+      if (fg && tty_fd >= 0) {
+        (void)tcsetpgrp(tty_fd, target_pgid);
+      }
+
+      if (i > 0) {
+        dup2(pipes[i - 1][0], STDIN_FILENO);
+      }
+
+      if (i < count - 1) {
+        dup2(pipes[i][1], STDOUT_FILENO);
+      }
+
+      for (j = 0; j < count - 1; j++) {
+        close(pipes[j][0]);
+        close(pipes[j][1]);
+      }
+
+      reset_child_signals();
+
+      if (cwd != NULL && cwd[0] != '\0' && chdir(cwd) < 0) {
+        fprintf(stderr, "alchemsh: %s: %s\n", cwd, strerror(errno));
+        _exit(1);
+      }
+
+      if (apply_redirs(stages[i].redirs, stages[i].redir_count) < 0) {
+        _exit(1);
+      }
+
+      if (stages[i].envp != NULL) {
+        execve(stages[i].exec_path, stages[i].argv, stages[i].envp);
+      } else {
+        execvp(stages[i].exec_path, stages[i].argv);
+      }
+
+      fprintf(stderr, "alchemsh: %s: %s\n", stages[i].exec_path, strerror(errno));
+      _exit(127);
+    }
+
+    if (i == 0) {
+      pgid = pid;
+    }
+
+    out_pids[i] = pid;
+
+    if (setpgid(pid, pgid) < 0 && errno != EACCES && errno != ESRCH) {
+      /* Child may have already called setpgid. */
+    }
+
+    if (fg && tty_fd >= 0 && i == 0) {
+      signal(SIGTTOU, SIG_IGN);
+      (void)tcsetpgrp(tty_fd, pgid);
+    }
+
+    if (i > 0) {
+      close(pipes[i - 1][0]);
+    }
+    if (i < count - 1) {
+      close(pipes[i][1]);
+    }
+  }
+
+  *out_pgid = pgid;
+  return 0;
 }
 
 static void apply_raw_modes(struct termios *modes) {
@@ -578,6 +858,81 @@ static int parse_env(unsigned char **cursor, unsigned char *end, char ***out_env
   return 0;
 }
 
+static void handle_native_pipeline(int conn, int fg, unsigned char **cursor, unsigned char *end) {
+  char *cwd = NULL;
+  uint32_t stage_count = 0;
+  struct stage_spec stages[MAX_STAGES];
+  uint32_t s;
+  pid_t pgid = 0;
+  pid_t pids[MAX_STAGES];
+
+  memset(stages, 0, sizeof stages);
+
+  if (read_string(cursor, end, &cwd, NULL) < 0 ||
+      read_u32(cursor, end, &stage_count) < 0 ||
+      stage_count == 0 || stage_count > MAX_STAGES) {
+    goto fail;
+  }
+
+  for (s = 0; s < stage_count; s++) {
+    uint32_t argc_val = 0;
+    uint32_t redir_count = 0;
+    uint32_t i;
+
+    if (read_string(cursor, end, &stages[s].exec_path, NULL) < 0 ||
+        read_u32(cursor, end, &argc_val) < 0 || argc_val == 0 || argc_val > 65536) {
+      goto fail;
+    }
+
+    stages[s].argv = calloc((size_t)argc_val + 1, sizeof(char *));
+    if (stages[s].argv == NULL) {
+      goto fail;
+    }
+
+    for (i = 0; i < argc_val; i++) {
+      if (read_string(cursor, end, &stages[s].argv[i], NULL) < 0) {
+        goto fail;
+      }
+    }
+
+    if (read_u32(cursor, end, &redir_count) < 0 || redir_count > MAX_REDIRS) {
+      goto fail;
+    }
+
+    stages[s].redir_count = (int)redir_count;
+
+    for (i = 0; i < redir_count; i++) {
+      if (read_u8(cursor, end, &stages[s].redirs[i].kind) < 0 ||
+          read_string(cursor, end, &stages[s].redirs[i].target, NULL) < 0) {
+        goto fail;
+      }
+    }
+
+    if (parse_env(cursor, end, &stages[s].envp) < 0) {
+      goto fail;
+    }
+  }
+
+  if (spawn_pipeline(stages, (int)stage_count, cwd, fg, &pgid, pids) < 0) {
+    (void)write_i32_packet(conn, -1);
+    close(conn);
+  } else if (add_job_pids(pgid, pids, (int)stage_count, conn, fg) < 0 ||
+             write_i32_packet(conn, (int32_t)pgid) < 0) {
+    close(conn);
+  }
+
+  goto cleanup;
+
+fail:
+  close(conn);
+
+cleanup:
+  for (s = 0; s < stage_count && s < MAX_STAGES; s++) {
+    free_stage(&stages[s]);
+  }
+  free(cwd);
+}
+
 static void handle_connection(int conn) {
   struct timeval tv;
   uint32_t be_len;
@@ -641,6 +996,12 @@ static void handle_connection(int conn) {
     return;
   }
 
+  if (opcode == 13 || opcode == 14) {
+    handle_native_pipeline(conn, opcode == 13, &cursor, end);
+    free(body);
+    return;
+  }
+
   if (read_u32(&cursor, end, (uint32_t *)&adopt_pid) < 0 ||
       read_string(&cursor, end, &cwd, NULL) < 0 ||
       read_string(&cursor, end, &shell, NULL) < 0 ||
@@ -677,6 +1038,7 @@ static void handle_connection(int conn) {
 
     if (jobs[idx].stopped) {
       jobs[idx].stopped = 0;
+      jobs[idx].stopped_count = 0;
       if (kill(-jobs[idx].pid, SIGCONT) < 0 && errno != ESRCH) {
         (void)kill(jobs[idx].pid, SIGCONT);
       }
@@ -765,49 +1127,76 @@ done_no_close:
   free(body);
 }
 
+static int pipeline_exit_code(const struct job *j) {
+  int s;
+  int code = 0;
+
+  /* Pipefail semantics: rightmost non-zero stage status, else 0. */
+  for (s = j->stage_count - 1; s >= 0; s--) {
+    if (j->stage_status[s] != 0) {
+      code = j->stage_status[s];
+      break;
+    }
+  }
+
+  return code;
+}
+
 static int reap_children(pid_t beam, int *beam_exit) {
   int status;
   pid_t pid;
 
   while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED)) > 0) {
+    int stage_idx = 0;
+    int idx;
+
     if (pid == beam) {
       *beam_exit = exit_from_status(status);
       return 1;
     }
 
-    int idx = find_job_index(pid);
+    idx = find_job_by_child(pid, &stage_idx);
 
     if (idx < 0) {
       continue;
     }
 
     if (WIFSTOPPED(status)) {
-      if (jobs[idx].fg) {
-        restore_tty();
-        jobs[idx].fg = 0;
-      }
+      jobs[idx].stopped_count++;
 
-      jobs[idx].stopped = 1;
+      if (jobs[idx].stopped_count >= jobs[idx].alive_count) {
+        if (jobs[idx].fg) {
+          restore_tty();
+          jobs[idx].fg = 0;
+        }
 
-      if (jobs[idx].conn >= 0) {
-        (void)write_i32_packet(jobs[idx].conn, 148);
-        close(jobs[idx].conn);
-        jobs[idx].conn = -1;
+        jobs[idx].stopped = 1;
+
+        if (jobs[idx].conn >= 0) {
+          (void)write_i32_packet(jobs[idx].conn, 148);
+          close(jobs[idx].conn);
+          jobs[idx].conn = -1;
+        }
       }
     } else {
-      int code = exit_from_status(status);
+      jobs[idx].stage_status[stage_idx] = exit_from_status(status);
+      jobs[idx].alive_count--;
 
-      if (jobs[idx].fg) {
-        restore_tty();
+      if (jobs[idx].alive_count <= 0) {
+        int code = pipeline_exit_code(&jobs[idx]);
+
+        if (jobs[idx].fg) {
+          restore_tty();
+        }
+
+        if (jobs[idx].conn >= 0) {
+          (void)write_i32_packet(jobs[idx].conn, code);
+          close(jobs[idx].conn);
+          jobs[idx].conn = -1;
+        }
+
+        remove_job_index(idx);
       }
-
-      if (jobs[idx].conn >= 0) {
-        (void)write_i32_packet(jobs[idx].conn, code);
-        close(jobs[idx].conn);
-        jobs[idx].conn = -1;
-      }
-
-      remove_job_index(idx);
     }
   }
 

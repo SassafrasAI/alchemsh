@@ -6,9 +6,80 @@ defmodule Alchemsh.Text do
   A trailing unescaped backslash is also incomplete.
   """
   def balance(input) when is_binary(input) do
-    case walk(input) do
-      {:incomplete, reason} -> {:incomplete, reason}
-      {:ok, _, _} -> :closed
+    case parse_heredoc(input) do
+      {:incomplete, :heredoc} ->
+        {:incomplete, :heredoc}
+
+      {:ok, header, _body, _quoted} ->
+        case walk(header) do
+          {:incomplete, reason} -> {:incomplete, reason}
+          {:ok, _, _} -> :closed
+        end
+
+      :none ->
+        case walk(input) do
+          {:incomplete, reason} -> {:incomplete, reason}
+          {:ok, _, _} -> :closed
+        end
+    end
+  end
+
+  @doc """
+  Detect and extract a heredoc (`<<EOF`, `<<'EOF'`, `<<-EOF`) from `input`.
+  Returns `:none`, `{:incomplete, :heredoc}`, or `{:ok, header_without_op, body, quoted?}`.
+  """
+  def parse_heredoc(input) when is_binary(input) do
+    [first | rest] = String.split(input, "\n")
+    unquoted_first = strip_quoted(first)
+
+    cond do
+      match = Regex.run(~r/(?<!<)<<(-?)\s*'([^']+)'/, first) ->
+        [full, dash, delim] = match
+        extract_heredoc_body(first, rest, full, delim, dash == "-", true)
+
+      match = Regex.run(~r/(?<!<)<<(-?)\s*"([^"]+)"/, first) ->
+        [full, dash, delim] = match
+        extract_heredoc_body(first, rest, full, delim, dash == "-", true)
+
+      match = Regex.run(~r/(?<!<)<<(-?)\s*([A-Za-z_][A-Za-z0-9_]*)/, unquoted_first) ->
+        [full, dash, delim] = match
+        extract_heredoc_body(first, rest, full, delim, dash == "-", false)
+
+      true ->
+        :none
+    end
+  end
+
+  def has_heredoc?(input) when is_binary(input) do
+    parse_heredoc(input) != :none
+  end
+
+  defp extract_heredoc_body(_first, [], _full, _delim, _strip_tabs, _quoted) do
+    {:incomplete, :heredoc}
+  end
+
+  defp extract_heredoc_body(first, rest, full, delim, strip_tabs, quoted) do
+    idx =
+      Enum.find_index(rest, fn line ->
+        candidate = if strip_tabs, do: String.trim_leading(line, "\t"), else: line
+        candidate == delim
+      end)
+
+    case idx do
+      nil ->
+        {:incomplete, :heredoc}
+
+      pos ->
+        body_lines =
+          rest
+          |> Enum.take(pos)
+          |> Enum.map(fn line ->
+            if strip_tabs, do: String.trim_leading(line, "\t"), else: line
+          end)
+
+        body = if body_lines == [], do: "", else: Enum.join(body_lines, "\n") <> "\n"
+        header = String.replace(first, full, "", global: false)
+        {:ok, header, body, quoted}
     end
   end
 

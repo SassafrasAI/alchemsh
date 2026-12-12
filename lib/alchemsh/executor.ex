@@ -72,20 +72,167 @@ defmodule Alchemsh.Executor do
   end
 
   defp run_pipeline(%Pipeline{stages: stages}, ctx, opts, input) do
-    # Multi-stage pure shell pipelines run as a single /bin/sh pipeline.
-    if input in [nil, ""] and pure?(stages, ctx, opts) do
-      case render_pipeline(stages, ctx) do
-        {:ok, script, ctx} ->
-          script = wrap(script, Keyword.get(opts, :mode, :foreground))
-          Alchemsh.Proc.run(script, ctx, Keyword.put(opts, :command, script))
+    mode = Keyword.get(opts, :mode, :foreground)
 
-        other ->
-          other
+    if input in [nil, ""] and pure?(stages, ctx, opts) do
+      if mode != :capture and Alchemsh.Proc.server_available?() and length(stages) <= 32 do
+        run_native_pipeline(stages, ctx, opts)
+      else
+        run_shell_pipeline(stages, ctx, opts)
       end
     else
       run_stages(stages, ctx, opts, input)
     end
   end
+
+  defp run_shell_pipeline(stages, ctx, opts) do
+    case render_pipeline(stages, ctx) do
+      {:ok, script, ctx} ->
+        script = wrap(script, Keyword.get(opts, :mode, :foreground))
+        Alchemsh.Proc.run(script, ctx, Keyword.put(opts, :command, script))
+
+      other ->
+        other
+    end
+  end
+
+  defp run_native_pipeline(stages, ctx, opts) do
+    case prepare_native_stages(stages, ctx) do
+      {:ok, specs, temps, ctx} ->
+        mode = Keyword.get(opts, :mode, :foreground)
+        label = Enum.map_join(specs, " | ", fn %{argv: a} -> Enum.join(a, " ") end)
+
+        try do
+          case Alchemsh.Proc.run_pipeline(specs, ctx, Keyword.put(opts, :command, label)) do
+            :fallback -> run_shell_pipeline(stages, ctx, opts)
+            other -> other
+          end
+        after
+          if mode != :background, do: Enum.each(temps, &File.rm/1)
+        end
+
+      :fallback ->
+        run_shell_pipeline(stages, ctx, opts)
+
+      {:error, _, _} = err ->
+        err
+    end
+  end
+
+  defp prepare_native_stages(stages, ctx) do
+    Enum.reduce_while(stages, {:ok, [], [], ctx}, fn stage, {:ok, acc, temps, ctx} ->
+      case prepare_native_stage(stage, ctx) do
+        {:ok, spec, stage_temps, ctx} ->
+          {:cont, {:ok, [spec | acc], temps ++ stage_temps, ctx}}
+
+        :fallback ->
+          Enum.each(temps, &File.rm/1)
+          {:halt, :fallback}
+
+        {:error, _, _} = err ->
+          Enum.each(temps, &File.rm/1)
+          {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, specs, temps, ctx} -> {:ok, Enum.reverse(specs), temps, ctx}
+      other -> other
+    end
+  end
+
+  defp prepare_native_stage(%Command{words: words, redirects: redirects, assigns: assigns}, ctx) do
+    with {:ok, extra_env, ctx} <- expand_assigns(assigns, ctx),
+         {:ok, argv, ctx} <- Expand.expand_words(words, ctx),
+         {:ok, redirs, temps, ctx} <- expand_native_redirs(redirects, ctx) do
+      case argv do
+        [] ->
+          Enum.each(temps, &File.rm/1)
+          {:error, "empty command", ctx}
+
+        [cmd | _] ->
+          lookup_ctx = apply_temp_path(ctx, extra_env)
+
+          case Which.find(cmd, lookup_ctx) do
+            nil ->
+              Enum.each(temps, &File.rm/1)
+              :fallback
+
+            exe ->
+              {:ok, %{exe: exe, argv: argv, redirs: redirs, env: extra_env}, temps, ctx}
+          end
+      end
+    end
+  end
+
+  defp expand_native_redirs(redirects, ctx) do
+    Enum.reduce_while(redirects, {:ok, [], [], ctx}, fn redir, {:ok, acc, temps, ctx} ->
+      case expand_native_redir(redir, ctx) do
+        {:ok, encoded, maybe_tmp, ctx} ->
+          next_temps = if maybe_tmp, do: [maybe_tmp | temps], else: temps
+          {:cont, {:ok, [encoded | acc], next_temps, ctx}}
+
+        {:error, _, _} = err ->
+          Enum.each(temps, &File.rm/1)
+          {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, redirs, temps, ctx} -> {:ok, Enum.reverse(redirs), temps, ctx}
+      other -> other
+    end
+  end
+
+  defp expand_native_redir({:err_to_out, nil}, ctx), do: {:ok, {8, ""}, nil, ctx}
+  defp expand_native_redir({:out_to_err, nil}, ctx), do: {:ok, {9, ""}, nil, ctx}
+
+  defp expand_native_redir({:herestring, word}, ctx) do
+    case Expand.expand_word(word, ctx) do
+      {:ok, values, ctx} ->
+        path = Path.join(System.tmp_dir!(), "alchemsh-hs-#{System.unique_integer([:positive])}")
+        File.write!(path, Enum.join(values, " ") <> "\n")
+        {:ok, {1, path}, path, ctx}
+
+      {:error, _, _} = err ->
+        err
+    end
+  end
+
+  defp expand_native_redir({:heredoc, {body, quoted}}, ctx) do
+    case expand_heredoc_body(body, quoted, ctx) do
+      {:ok, text, ctx} ->
+        path = Path.join(System.tmp_dir!(), "alchemsh-hd-#{System.unique_integer([:positive])}")
+        File.write!(path, text)
+        {:ok, {1, path}, path, ctx}
+
+      {:error, _, _} = err ->
+        err
+    end
+  end
+
+  defp expand_native_redir({kind, word}, ctx) do
+    case Expand.expand_word(word, ctx) do
+      {:ok, [target], ctx} ->
+        path = Which.expand_path(target, ctx)
+        {:ok, {redir_code(kind), path}, nil, ctx}
+
+      {:ok, [], ctx} ->
+        {:error, "missing redirect target", ctx}
+
+      {:ok, _many, ctx} ->
+        {:error, "ambiguous redirect", ctx}
+
+      {:error, _, _} = err ->
+        err
+    end
+  end
+
+  defp redir_code(:in), do: 1
+  defp redir_code(:out), do: 2
+  defp redir_code(:append), do: 3
+  defp redir_code(:err), do: 4
+  defp redir_code(:err_append), do: 5
+  defp redir_code(:all), do: 6
+  defp redir_code(:all_append), do: 7
 
   defp pure?(stages, ctx, opts) do
     Enum.all?(stages, &external_stage?(&1, ctx, opts))
@@ -331,7 +478,13 @@ defmodule Alchemsh.Executor do
   end
 
   defp external(command, ctx, opts, input) do
-    external_via_shell(command, ctx, opts, input)
+    mode = Keyword.get(opts, :mode, :foreground)
+
+    if input in [nil, ""] and mode != :capture and Alchemsh.Proc.server_available?() do
+      run_native_pipeline([command], ctx, opts)
+    else
+      external_via_shell(command, ctx, opts, input)
+    end
   end
 
   defp external_via_shell(command, ctx, opts, input) do
@@ -361,25 +514,43 @@ defmodule Alchemsh.Executor do
   end
 
   defp extract_herestring(%Command{redirects: redirects} = command, ctx) do
-    {herestrings, rest} = Enum.split_with(redirects, &match?({:herestring, _}, &1))
+    {inlines, rest} =
+      Enum.split_with(redirects, fn
+        {:herestring, _} -> true
+        {:heredoc, _} -> true
+        _ -> false
+      end)
 
-    case herestrings do
+    case inlines do
       [] ->
         {:ok, command, nil, ctx}
 
       _ ->
-        {:herestring, word} = List.last(herestrings)
+        case List.last(inlines) do
+          {:herestring, word} ->
+            case Expand.expand_word(word, ctx) do
+              {:ok, values, ctx} ->
+                text = Enum.join(values, " ") <> "\n"
+                {:ok, %{command | redirects: rest}, text, ctx}
 
-        case Expand.expand_word(word, ctx) do
-          {:ok, values, ctx} ->
-            text = Enum.join(values, " ") <> "\n"
-            {:ok, %{command | redirects: rest}, text, ctx}
+              {:error, _, _} = err ->
+                err
+            end
 
-          {:error, _, _} = err ->
-            err
+          {:heredoc, {body, quoted}} ->
+            case expand_heredoc_body(body, quoted, ctx) do
+              {:ok, text, ctx} ->
+                {:ok, %{command | redirects: rest}, text, ctx}
+
+              {:error, _, _} = err ->
+                err
+            end
         end
     end
   end
+
+  defp expand_heredoc_body(body, true, ctx), do: {:ok, body, ctx}
+  defp expand_heredoc_body(body, false, ctx), do: Expand.expand_dquote(body, ctx)
 
   defp expand_assigns(assigns, ctx) do
     Enum.reduce_while(assigns, {:ok, [], ctx}, fn {name, word}, {:ok, acc, ctx} ->
@@ -493,6 +664,18 @@ defmodule Alchemsh.Executor do
 
   defp redirect_piece({kind, nil}, ctx) when kind in [:err_to_out, :out_to_err] do
     {:ok, redir_text(kind, nil), ctx}
+  end
+
+  defp redirect_piece({:heredoc, {body, quoted}}, ctx) do
+    case expand_heredoc_body(body, quoted, ctx) do
+      {:ok, text, ctx} ->
+        path = Path.join(System.tmp_dir!(), "alchemsh-hd-#{System.unique_integer([:positive])}")
+        File.write!(path, text)
+        {:ok, " < " <> Quote.sh(path), ctx}
+
+      {:error, _, _} = error ->
+        error
+    end
   end
 
   defp redirect_piece({:herestring, word}, ctx) do

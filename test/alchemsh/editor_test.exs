@@ -154,5 +154,64 @@ defmodule Alchemsh.EditorTest do
     # Flag completion from --help
     ls_flags = Alchemsh.Complete.candidates("ls --al", 7, ctx)
     assert "--all" in ls_flags
+
+    # kill PID completion
+    kill_cands = Alchemsh.Complete.candidates("kill ", 5, ctx)
+    assert Enum.any?(kill_cands, &Regex.match?(~r/^\d+$/, &1))
+  end
+
+  test "interactive tab completion menu cycles, accepts, and cancels" do
+    state = Editor.new() |> Editor.handle({:insert, "e"})
+    {state, shown} = Editor.complete(state, ["echo", "env", "exit"])
+    assert shown == ["echo", "env", "exit"]
+    assert state.menu != nil
+
+    # Second tab selects first item
+    state = Editor.handle(state, :tab)
+    assert state.buffer == "echo"
+    assert state.menu.index == 0
+
+    # Next tab cycles to second item
+    state = Editor.handle(state, :tab)
+    assert state.buffer == "env"
+    assert state.menu.index == 1
+
+    # Shift-tab cycles back
+    state = Editor.handle(state, :shift_tab)
+    assert state.buffer == "echo"
+
+    # Escape cancels and restores original
+    canceled = Editor.handle(state, :escape)
+    assert canceled.buffer == "e"
+    assert canceled.menu == nil
+
+    # Enter accepts without immediately submitting the line
+    accepted = Editor.handle(state, :enter)
+    assert accepted.buffer == "echo"
+    assert accepted.menu == nil
+  end
+
+  test "vi editing mode navigation and operators" do
+    state =
+      Editor.new([], vi_mode: true)
+      |> Editor.handle({:insert, "hello world"})
+      |> Editor.handle(:escape)
+
+    assert state.mode == :normal
+    state = Editor.handle(state, {:insert, "0"})
+    assert state.cursor == 0
+
+    # dw deletes first word
+    state = state |> Editor.handle({:insert, "d"}) |> Editor.handle({:insert, "w"})
+    assert state.buffer == " world"
+
+    # dd clears whole line
+    state = state |> Editor.handle({:insert, "d"}) |> Editor.handle({:insert, "d"})
+    assert state.buffer == ""
+
+    # i returns to insert mode
+    state = state |> Editor.handle({:insert, "i"}) |> Editor.handle({:insert, "ok"})
+    assert state.mode == :insert
+    assert {:submit, "ok"} = Editor.handle(state, :enter)
   end
 end

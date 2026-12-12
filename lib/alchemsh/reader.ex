@@ -7,9 +7,10 @@ defmodule Alchemsh.Reader do
   alias Alchemsh.Proc
   alias Alchemsh.Prompt
 
-  @max_shown_completions 80
+  @max_shown_completions 40
   @bracketed_paste_on "\e[?2004h"
   @bracketed_paste_off "\e[?2004l"
+  @escape_timeout_ms 40
 
   def read(prompt, ctx) do
     if Proc.tty?() and tty_path() do
@@ -28,12 +29,14 @@ defmodule Alchemsh.Reader do
   end
 
   defp raw_read(prompt, ctx) do
+    vi = Map.get(ctx.config, :vi_mode, false)
+
     case Proc.open_tty_stream() do
       {:ok, sock, {_rows, cols}} ->
         IO.write(@bracketed_paste_on)
 
         try do
-          state = Editor.new(ctx.history)
+          state = Editor.new(ctx.history, vi_mode: vi)
           view = %{rows: 1, cursor_row: 0, cols: cols, pasting: false}
           view = redraw(prompt, state, view, ctx)
           stream_loop(sock, prompt, state, ctx, "", view)
@@ -43,11 +46,11 @@ defmodule Alchemsh.Reader do
         end
 
       :error ->
-        fallback_raw_read(prompt, ctx)
+        fallback_raw_read(prompt, ctx, vi)
     end
   end
 
-  defp fallback_raw_read(prompt, ctx) do
+  defp fallback_raw_read(prompt, ctx, vi) do
     case stty_save() do
       nil ->
         cooked(prompt, ctx)
@@ -63,7 +66,7 @@ defmodule Alchemsh.Reader do
 
             dev ->
               {_rows, cols} = Proc.winsize()
-              state = Editor.new(ctx.history)
+              state = Editor.new(ctx.history, vi_mode: vi)
               view = %{rows: 1, cursor_row: 0, cols: cols, pasting: false}
               view = redraw(prompt, state, view, ctx)
               result = file_loop(dev, prompt, state, ctx, "", view)
@@ -78,7 +81,9 @@ defmodule Alchemsh.Reader do
   end
 
   defp stream_loop(sock, prompt, state, ctx, pending, view) do
-    case :gen_tcp.recv(sock, 0, :infinity) do
+    timeout = if pending == "\e", do: @escape_timeout_ms, else: :infinity
+
+    case :gen_tcp.recv(sock, 0, timeout) do
       {:ok, <<1, data::binary>>} ->
         case Keys.decode_all(pending <> data) do
           {[], pending} ->
@@ -91,6 +96,9 @@ defmodule Alchemsh.Reader do
       {:ok, <<2, _rows::32-big, cols::32-big>>} ->
         view = redraw(prompt, state, %{view | cols: max(cols, 1)}, ctx)
         stream_loop(sock, prompt, state, ctx, pending, view)
+
+      {:error, :timeout} when pending == "\e" ->
+        apply_actions([:escape], {:sock, sock}, prompt, state, ctx, "", view)
 
       _ ->
         {:eof, ctx}
@@ -148,45 +156,47 @@ defmodule Alchemsh.Reader do
   end
 
   defp apply_actions([:interrupt | _rest], _source, _prompt, _state, ctx, _pending, _view) do
-    IO.write("^C\n")
+    IO.write("\e[J^C\n")
     {:interrupt, ctx}
+  end
+
+  defp apply_actions([:tab | rest], source, prompt, %Editor{menu: menu} = state, ctx, pending, view)
+       when not is_nil(menu) do
+    state = Editor.handle(state, :tab)
+    apply_actions(rest, source, prompt, state, ctx, pending, view)
   end
 
   defp apply_actions([:tab | rest], source, prompt, state, ctx, pending, view) do
     state = if state.search, do: %{state | search: nil}, else: state
     replacements = Complete.candidates(state.buffer, state.cursor, ctx)
-    {state, shown} = Editor.complete(state, replacements)
-
-    view =
-      if shown != [] do
-        IO.write(["\n", format_columns(shown, view.cols), "\n"])
-        %{view | rows: 1, cursor_row: 0}
-      else
-        view
-      end
-
+    {state, _shown} = Editor.complete(state, replacements)
     apply_actions(rest, source, prompt, state, ctx, pending, view)
   end
 
   defp apply_actions([{:insert, " "} | rest], source, prompt, state, ctx, pending, %{pasting: false} = view)
-       when is_nil(state.search) do
+       when is_nil(state.search) and is_nil(state.menu) and state.mode == :insert do
     state = maybe_expand_abbrev(state, ctx)
     state = Editor.handle(state, {:insert, " "})
     apply_actions(rest, source, prompt, state, ctx, pending, view)
   end
 
   defp apply_actions([action | rest], source, prompt, state, ctx, pending, view) do
-    state = if action == :enter and is_nil(state.search), do: maybe_expand_abbrev(state, ctx), else: state
+    state =
+      if action == :enter and is_nil(state.search) and is_nil(state.menu),
+        do: maybe_expand_abbrev(state, ctx),
+        else: state
 
     case Editor.handle(state, action) do
       {:submit, line} ->
+        # Redraw cleanly without completion menu before submitting
+        view = if state.menu, do: redraw(prompt, %{state | menu: nil}, view, ctx), else: view
         move_down = view.rows - 1 - view.cursor_row
         if move_down > 0, do: IO.write("\e[#{move_down}B")
-        IO.write("\n")
+        IO.write("\e[J\n")
         {:line, line, ctx}
 
       {:eof, _} ->
-        IO.write("\n")
+        IO.write("\e[J\n")
         {:eof, ctx}
 
       state ->
@@ -196,6 +206,7 @@ defmodule Alchemsh.Reader do
 
   defp redraw(prompt, state, view, ctx) do
     cols = max(view.cols, 20)
+    eff_prompt = if state.vi_mode and state.mode == :normal, do: "[N] " <> prompt, else: prompt
 
     {display_prompt, styled_prompt, display_buf, rendered_buf, cursor_pos, ghost} =
       case state.search do
@@ -223,20 +234,30 @@ defmodule Alchemsh.Reader do
               ""
             end
 
-          {prompt, Prompt.styled_mark(prompt, mode), state.buffer, hl, state.cursor, sugg}
+          {eff_prompt, Prompt.styled_mark(eff_prompt, mode), state.buffer, hl, state.cursor, sugg}
       end
 
     up = if view.cursor_row > 0, do: "\e[#{view.cursor_row}A", else: ""
 
-    {rendered_text, total_rows, cursor_row, cursor_col} =
+    {rendered_text, buf_rows, cursor_row, cursor_col} =
       layout(display_prompt, styled_prompt, display_buf, rendered_buf, cursor_pos, cols, ghost)
 
+    {menu_block, menu_rows} =
+      case state.menu do
+        %{items: items, index: selected} when items != [] ->
+          {grid, rows} = format_menu(items, selected, cols)
+          {"\n" <> grid, rows}
+
+        _ ->
+          {"", 0}
+      end
+
+    total_rows = buf_rows + menu_rows
     last_row = total_rows - 1
     up_from_end = last_row - cursor_row
     move_up = if up_from_end > 0, do: "\e[#{up_from_end}A", else: ""
     move_right = if cursor_col > 0, do: "\e[#{cursor_col}C", else: ""
 
-    # When a ghost autosuggestion was drawn after the cursor, reposition back to cursor_col.
     move_to_cursor =
       if cursor_pos >= String.length(display_buf) and up_from_end == 0 and ghost == "" do
         ""
@@ -244,13 +265,11 @@ defmodule Alchemsh.Reader do
         move_up <> "\r" <> move_right
       end
 
-    IO.write([up, "\r\e[J", rendered_text, move_to_cursor])
+    IO.write([up, "\r\e[J", rendered_text, menu_block, move_to_cursor])
 
     %{view | rows: total_rows, cursor_row: cursor_row}
   end
 
-  # Compute multi-line + wrapped row geometry from plain text while emitting
-  # ANSI-highlighted text + truncated faint autosuggestion on the current line.
   defp layout(plain_prompt, styled_prompt, plain_buf, styled_buf, cursor_pos, cols, ghost) do
     plain_lines = String.split(plain_buf, "\n")
     styled_lines = String.split(styled_buf, "\n")
@@ -298,6 +317,40 @@ defmodule Alchemsh.Reader do
     {rendered, max(total_rows, 1), cursor_row, cursor_col}
   end
 
+  defp format_menu(items, selected, cols) do
+    total = length(items)
+
+    {shown, extra} =
+      if total > @max_shown_completions,
+        do: {Enum.take(items, @max_shown_completions), total - @max_shown_completions},
+        else: {items, 0}
+
+    max_len = shown |> Enum.map(&String.length/1) |> Enum.max(fn -> 1 end)
+    col_width = min(max_len + 2, max(cols, 20))
+    per_row = max(div(max(cols, 20), col_width), 1)
+
+    rows_list =
+      shown
+      |> Enum.with_index()
+      |> Enum.chunk_every(per_row)
+      |> Enum.map(fn row ->
+        row
+        |> Enum.map_join("", fn {item, idx} ->
+          padded = String.pad_trailing(item, col_width)
+
+          if idx == selected do
+            IO.ANSI.reverse() <> item <> IO.ANSI.reset() <> String.duplicate(" ", max(col_width - String.length(item), 0))
+          else
+            padded
+          end
+        end)
+        |> String.trim_trailing()
+      end)
+
+    rows_list = if extra > 0, do: rows_list ++ ["... (#{extra} more)"], else: rows_list
+    {Enum.join(rows_list, "\n"), length(rows_list)}
+  end
+
   defp maybe_expand_abbrev(state, %{abbrevs: abbrevs}) when map_size(abbrevs) == 0, do: state
 
   defp maybe_expand_abbrev(state, %{abbrevs: abbrevs}) do
@@ -320,34 +373,6 @@ defmodule Alchemsh.Reader do
       end
     else
       state
-    end
-  end
-
-  defp format_columns(items, cols) do
-    total = length(items)
-
-    {shown, extra} =
-      if total > @max_shown_completions,
-        do: {Enum.take(items, @max_shown_completions), total - @max_shown_completions},
-        else: {items, 0}
-
-    max_len = shown |> Enum.map(&String.length/1) |> Enum.max(fn -> 1 end)
-    col_width = min(max_len + 2, max(cols, 20))
-    per_row = max(div(max(cols, 20), col_width), 1)
-
-    grid =
-      shown
-      |> Enum.chunk_every(per_row)
-      |> Enum.map_join("\n", fn row ->
-        row
-        |> Enum.map_join("", &String.pad_trailing(&1, col_width))
-        |> String.trim_trailing()
-      end)
-
-    if extra > 0 do
-      grid <> "\n... (#{extra} more)"
-    else
-      grid
     end
   end
 

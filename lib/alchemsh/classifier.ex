@@ -240,15 +240,19 @@ defmodule Alchemsh.Classifier do
   end
 
   defp shell_only_syntax?(line) do
-    case Alchemsh.Text.split_pipes(line) do
-      {:ok, segs} when length(segs) > 1 ->
-        true
+    if Alchemsh.Text.has_heredoc?(line) do
+      true
+    else
+      case Alchemsh.Text.split_pipes(line) do
+        {:ok, segs} when length(segs) > 1 ->
+          true
 
-      _ ->
-        case Alchemsh.Text.split_logical(line) do
-          {:ok, segs} when length(segs) > 1 -> true
-          _ -> false
-        end
+        _ ->
+          case Alchemsh.Text.split_logical(line) do
+            {:ok, segs} when length(segs) > 1 -> true
+            _ -> false
+          end
+      end
     end
   end
 

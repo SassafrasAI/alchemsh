@@ -44,6 +44,27 @@ defmodule Alchemsh.Parser do
   whether a stage is Elixir or a process.
   """
   def parse(line) when is_binary(line) do
+    case Alchemsh.Text.parse_heredoc(line) do
+      {:incomplete, :heredoc} ->
+        {:incomplete, :heredoc}
+
+      {:ok, header, body, quoted} ->
+        case parse_body(header) do
+          {:ok, %Script{seqs: [{op, %Pipeline{stages: [%Command{} = cmd | rest_stages]}} | rest_seqs]} = script} ->
+            redir = {:heredoc, {body, quoted}}
+            cmd = %{cmd | redirects: cmd.redirects ++ [redir]}
+            {:ok, %{script | seqs: [{op, %Pipeline{stages: [cmd | rest_stages]}} | rest_seqs]}}
+
+          other ->
+            other
+        end
+
+      :none ->
+        parse_body(line)
+    end
+  end
+
+  defp parse_body(line) do
     with {:ok, {body, background}} <- Alchemsh.Text.strip_background(line),
          {:ok, seqs} <- Alchemsh.Text.split_and_or(body),
          {:ok, parsed} <- parse_seqs(seqs) do

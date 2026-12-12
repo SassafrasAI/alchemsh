@@ -4,7 +4,8 @@
 # and the helper is built, this script becomes that helper and the helper
 # starts the escript.
 set -e
-root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+self=$(readlink -f "$0" 2>/dev/null || echo "$0")
+root=$(CDPATH= cd -- "$(dirname "$self")/.." && pwd)
 helper=$root/priv/alchemsh_exec
 cache=${HOME:-/tmp}/.cache/alchemsh/alchemsh_exec
 escript=$root/alchemsh

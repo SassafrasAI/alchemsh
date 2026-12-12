@@ -264,4 +264,19 @@ defmodule Alchemsh.EngineTest do
     System.delete_env("XDG_CONFIG_HOME")
     File.rm_rf!(dir)
   end
+
+  test "supports unquoted, quoted, and tab-stripped heredocs", %{ctx: ctx} do
+    assert {:continue, :shell, ctx} = Engine.eval("cat <<EOF", ctx)
+
+    ctx = Context.put_env(ctx, "ALCHEMSH_TEST_FOO", "world")
+
+    assert {:shell, %Result{status: 0, out: "hello world\n"}, ctx} =
+             Engine.eval("cat <<EOF\nhello $ALCHEMSH_TEST_FOO\nEOF", ctx)
+
+    assert {:shell, %Result{status: 0, out: "hello $ALCHEMSH_TEST_FOO\n"}, ctx} =
+             Engine.eval("cat <<'EOF'\nhello $ALCHEMSH_TEST_FOO\nEOF", ctx)
+
+    assert {:shell, %Result{status: 0, out: "indented\n"}, _ctx} =
+             Engine.eval("cat <<-EOF\n\tindented\n\tEOF", ctx)
+  end
 end

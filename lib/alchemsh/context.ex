@@ -27,7 +27,8 @@ defmodule Alchemsh.Context do
               raise_on_error: true,
               highlight: true,
               autosuggest: true,
-              git_dirty: true
+              git_dirty: true,
+              vi_mode: false
             }
 
   @type t :: %__MODULE__{}
