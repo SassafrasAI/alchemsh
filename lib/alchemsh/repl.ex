@@ -106,8 +106,22 @@ defmodule Alchemsh.REPL do
   end
 
   def load_rc(ctx) do
+    _ = load_personal_lib(ctx)
     ctx = load_init_file(ctx)
     load_plugins(ctx)
+  end
+
+  defp load_personal_lib(ctx) do
+    dir = Alchemsh.Store.lib_dir(ctx)
+
+    if File.dir?(dir) do
+      case Alchemsh.Store.reload(dir: dir) do
+        {:ok, _mods} -> :ok
+        {:error, msg} -> IO.puts(:stderr, "alchemsh: #{dir}: #{msg}")
+      end
+    else
+      :ok
+    end
   end
 
   def config_dir(ctx) do

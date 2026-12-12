@@ -137,6 +137,44 @@ ssh_map(["web1", "web2"], "uname -r") |> table() |> IO.puts()
 ### Trusted Project Auto-Env (`direnv` built in)
 When you `cd` into a directory containing `.env` or `.alchemsh.exs`, `alchemsh` notifies you without executing untrusted files. Run `trust` (or `allow`) to approve that directory's content SHA-256 hash; leaving the directory automatically restores prior env vars and aliases (`untrust` / `deny` revokes, `trust --list` shows trusted dirs).
 
+## BEAM and OTP Superpowers
+
+All of these helpers are auto-imported into your interactive prompt and scripts:
+
+- **OTP-supervised services & file watchers:**
+  ```elixir
+  supervise(:web, "mix phx.server", restart: :on_failure)
+  services() |> table() |> IO.puts()
+  logs(:web, tail: 30) |> IO.puts()
+  restart_service(:web)
+  stop_service(:web)
+  on_change(:tests, "lib/**/*.ex", "mix test")
+  ```
+- **Distributed BEAM attachment & RPC:**
+  ```elixir
+  attach(:"aeon@127.0.0.1", cookie: :secret)
+  nodes() |> pmap(&node_info/1) |> table() |> IO.puts()
+  rpc(:"aeon@127.0.0.1", :erlang, :memory, [])
+  remote_eval(:"aeon@127.0.0.1", "length(Process.list())")
+  ```
+- **Concurrency, retries, ETS memo/stash & hot-reloadable modules:**
+  ```elixir
+  glob("../*") |> pmap(&{Path.basename(&1), File.dir?(&1)}) |> table() |> IO.puts()
+  retry(3, backoff: 500, fn -> ~p(curl -sf https://example.com) end)
+  memo(:repos, ttl: 300_000, fn -> ~o(gh repo list --json name) |> from_json() end)
+  stash(:snapshot, v())
+  fetch(:snapshot)
+  reload() # hot-compiles ~/.config/alchemsh/lib/**/*.ex without restarting the shell
+  ```
+- **Binary & structured parsers:**
+  ```elixir
+  File.read!("priv/alchemsh_exec") |> hexdump(limit: 128) |> IO.puts()
+  cat /etc/os-release |> kv()
+  cat data.csv |> csv() |> table() |> IO.puts()
+  cat events.jsonl |> jsonl()
+  ps aux |> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)\s+(?<cpu>\S+)/) |> Enum.take(5) |> table() |> IO.puts()
+  ```
+
 ## Testing
 
 ```sh

@@ -72,6 +72,10 @@ lib/
     deps.ex                    # Runtime Hex & path package loader (Alchemsh.deps / Mix.install cache)
     ssh.ex                     # Portable `alchemsh ssh` bootstrapper + ControlMaster ssh_run/ssh_stream/ssh_map
     autoenv.ex                 # Trusted project-local .env / .alchemsh.exs loader & restorer
+    services.ex                # Lazy OTP DynamicSupervisor for supervised shell services & file watchers
+    cluster.ex                 # Live distributed BEAM node attachment, RPC, multicall, node_info
+    store.ex                   # ETS stash/TTL memo, pmap, retry, and hot-reloadable ~/.config/alchemsh/lib/*.ex
+    parsers.ex                 # Canonical hexdump, jsonl, RFC-4180 csv, kv, and regex_table parsers
     preprocessor.ex            # Rewrites $VAR, $(cmd), $[cmd], `cmd` inside Elixir
     quote.ex / result.ex / sigils.ex / error.ex
 test/

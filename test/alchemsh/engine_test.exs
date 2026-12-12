@@ -122,6 +122,7 @@ defmodule Alchemsh.EngineTest do
   test "classifies long flags, quoted keywords, operators, semicolons, and auto_cd", %{ctx: ctx} do
     assert :shell = Classifier.classify("ls --all", ctx)
     assert :shell = Classifier.classify("cat foo/bar", ctx)
+    assert :shell = Classifier.classify("cat /etc/os-release", ctx)
     assert :shell = Classifier.classify("echo hi > out.txt", ctx)
     assert :shell = Classifier.classify(~s/echo "at the end"/, ctx)
     assert :shell = Classifier.classify(~s/echo "a |> b"/, ctx)

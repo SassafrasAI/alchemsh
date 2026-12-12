@@ -199,9 +199,9 @@ defmodule Alchemsh.Classifier do
 
   defp bound_var?(_, _), do: false
 
+  defp leftmost({op, _, [left, _]}) when op in @binary_ops, do: leftmost(left)
   defp leftmost({name, _, ctx}) when is_atom(name) and (is_atom(ctx) or is_nil(ctx)), do: name
   defp leftmost({name, _, args}) when is_atom(name) and is_list(args), do: name
-  defp leftmost({_op, _, [left, _]}), do: leftmost(left)
   defp leftmost({_op, _, [arg]}), do: leftmost(arg)
   defp leftmost(_), do: nil
 

@@ -20,6 +20,49 @@ defmodule Alchemsh.Helpers do
   @doc "Run a command across multiple hosts in parallel, returning rows ready for `table/1`."
   def ssh_map(hosts, command, opts \\ []), do: Alchemsh.SSH.map(hosts, command, opts)
 
+  # OTP supervised services & file watchers
+  def supervise(name, command, opts \\ []), do: Alchemsh.Services.start(name, command, opts)
+  def stop_service(name), do: Alchemsh.Services.stop(name)
+  def restart_service(name), do: Alchemsh.Services.restart(name)
+  def logs(name, opts \\ []), do: Alchemsh.Services.logs(name, opts)
+  def services, do: Alchemsh.Services.list()
+
+  def on_change(a, b), do: Alchemsh.Services.on_change(a, b)
+  def on_change(a, b, c), do: Alchemsh.Services.on_change(a, b, c)
+  def on_change(a, b, c, d), do: Alchemsh.Services.on_change(a, b, c, d)
+  def stop_watcher(name), do: Alchemsh.Services.stop_watcher(name)
+  def watchers, do: Alchemsh.Services.watchers()
+
+  # Distributed BEAM clustering & RPC
+  def attach(target, opts \\ []), do: Alchemsh.Cluster.attach(target, opts)
+  def detach(target), do: Alchemsh.Cluster.detach(target)
+  def nodes, do: Alchemsh.Cluster.nodes()
+  def rpc(target, mod, fun, args \\ [], timeout \\ 15_000), do: Alchemsh.Cluster.rpc(target, mod, fun, args, timeout)
+  def multicall(mod, fun, args \\ [], opts \\ []), do: Alchemsh.Cluster.multicall(mod, fun, args, opts)
+  def remote_eval(target, code, opts \\ []), do: Alchemsh.Cluster.remote_eval(target, code, opts)
+  def node_info(target \\ node()), do: Alchemsh.Cluster.node_info(target)
+
+  # ETS stash, TTL memoization, concurrency, retries, and hot-reload
+  def stash(key, value), do: Alchemsh.Store.stash(key, value)
+  def fetch(key, default \\ nil), do: Alchemsh.Store.fetch(key, default)
+  def unstash(key), do: Alchemsh.Store.unstash(key)
+  def stashed, do: Alchemsh.Store.stashed()
+  def memo(key, fun) when is_function(fun, 0), do: Alchemsh.Store.memo(key, fun)
+  def memo(key, opts, fun), do: Alchemsh.Store.memo(key, opts, fun)
+  def unmemo(key), do: Alchemsh.Store.unmemo(key)
+  def clear_memo, do: Alchemsh.Store.clear_memo()
+  def pmap(enum, fun, opts \\ []), do: Alchemsh.Store.pmap(enum, fun, opts)
+  def retry(attempts, fun) when is_function(fun, 0), do: Alchemsh.Store.retry(attempts, fun)
+  def retry(attempts, opts, fun), do: Alchemsh.Store.retry(attempts, opts, fun)
+  def reload(opts \\ []), do: Alchemsh.Store.reload(opts)
+
+  # Binary & structured text parsers
+  def hexdump(data, opts \\ []), do: Alchemsh.Parsers.hexdump(data, opts)
+  def jsonl(input), do: Alchemsh.Parsers.jsonl(input)
+  def csv(input, opts \\ []), do: Alchemsh.Parsers.csv(input, opts)
+  def kv(input, opts \\ []), do: Alchemsh.Parsers.kv(input, opts)
+  def regex_table(input, regex), do: Alchemsh.Parsers.regex_table(input, regex)
+
   @doc "Split a string or `Alchemsh.Result` into non-trailing-blank lines."
   def lines(%Result{} = result), do: Result.lines(result)
 
