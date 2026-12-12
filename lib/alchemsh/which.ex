@@ -3,6 +3,7 @@ defmodule Alchemsh.Which do
 
   @builtins ~w(
     cd pwd pushd popd dirs z export unset alias unalias abbr unabbr
+    bind unbind source-sh
     trust untrust allow deny
     history jobs fg bg disown exit quit which type source help set command true false
   )
@@ -32,6 +33,19 @@ defmodule Alchemsh.Which do
   def clear_cache do
     Process.delete(@cache_key)
     :ok
+  end
+
+  @doc "Return sorted unique executable basenames across `$PATH`."
+  def executables(ctx) do
+    Alchemsh.Context.path(ctx)
+    |> Enum.flat_map(fn dir ->
+      case File.ls(dir) do
+        {:ok, files} -> files
+        _ -> []
+      end
+    end)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   defp find_in_path(name, path_dirs) do

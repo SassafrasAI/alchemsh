@@ -15,6 +15,10 @@ defmodule Alchemsh.Editor do
             cwd: "",
             index: nil,
             draft: "",
+            prefix_search: false,
+            kill_ring: [],
+            undo_stack: [],
+            last_arg_state: nil,
             search: nil,
             menu: nil,
             vi_mode: false,
@@ -48,9 +52,31 @@ defmodule Alchemsh.Editor do
       matches: Enum.take(unique_dirs, 8),
       selected: 0,
       cwd_only: false,
+      status_ok_only: false,
       saved_buffer: state.buffer,
       saved_cursor: state.cursor,
       pool: unique_dirs
+    }
+
+    %{state | search: search, menu: nil}
+  end
+
+  @doc """
+  Open the interactive fuzzy file picker (Ctrl-T) over `files`.
+  """
+  def open_file_picker(%__MODULE__{} = state, files) when is_list(files) do
+    unique_files = Enum.uniq(files)
+
+    search = %{
+      kind: :file,
+      query: "",
+      matches: Enum.take(unique_files, 8),
+      selected: 0,
+      cwd_only: false,
+      status_ok_only: false,
+      saved_buffer: state.buffer,
+      saved_cursor: state.cursor,
+      pool: unique_files
     }
 
     %{state | search: search, menu: nil}
@@ -80,6 +106,9 @@ defmodule Alchemsh.Editor do
 
   defp score_term(text, term) do
     cond do
+      String.contains?(term, "*") ->
+        glob_score(text, term)
+
       String.starts_with?(text, term) ->
         1200 - byte_size(text)
 
@@ -88,6 +117,21 @@ defmodule Alchemsh.Editor do
 
       true ->
         subsequence_score(text, term, 0, 0, false)
+    end
+  end
+
+  defp glob_score(text, term) do
+    pattern =
+      term
+      |> String.split("*")
+      |> Enum.map_join(".*", &Regex.escape/1)
+
+    case Regex.compile(pattern) do
+      {:ok, re} ->
+        if Regex.match?(re, text), do: 1100 - byte_size(text), else: nil
+
+      _ ->
+        nil
     end
   end
 
@@ -198,6 +242,9 @@ defmodule Alchemsh.Editor do
       :toggle_filter when kind == :history ->
         refresh_picker(state, %{s | cwd_only: not s.cwd_only})
 
+      :toggle_status_filter when kind == :history ->
+        refresh_picker(state, %{s | status_ok_only: not Map.get(s, :status_ok_only, false)})
+
       {:insert, text} ->
         refresh_picker(state, %{s | query: query <> text, selected: 0})
 
@@ -215,6 +262,12 @@ defmodule Alchemsh.Editor do
           {:dir, dir} ->
             {:submit, "cd " <> Alchemsh.Quote.sh(dir)}
 
+          {:file, nil} ->
+            %{state | buffer: saved, cursor: saved_c, search: nil}
+
+          {:file, file} ->
+            insert_picked_file(%{state | buffer: saved, cursor: saved_c, search: nil}, file)
+
           {:history, nil} ->
             {:submit, state.buffer}
 
@@ -227,6 +280,9 @@ defmodule Alchemsh.Editor do
           {:dir, dir} when is_binary(dir) ->
             line = "cd " <> Alchemsh.Quote.sh(dir)
             %{state | buffer: line, cursor: String.length(line), search: nil}
+
+          {:file, file} when is_binary(file) ->
+            insert_picked_file(%{state | buffer: saved, cursor: saved_c, search: nil}, file)
 
           {:history, cmd} when is_binary(cmd) ->
             %{state | buffer: cmd, cursor: String.length(cmd), search: nil}
@@ -263,6 +319,7 @@ defmodule Alchemsh.Editor do
       matches: [],
       selected: 0,
       cwd_only: false,
+      status_ok_only: false,
       saved_buffer: state.buffer,
       saved_cursor: state.cursor,
       pool: nil
@@ -272,8 +329,15 @@ defmodule Alchemsh.Editor do
   end
 
   def handle(%__MODULE__{} = state, {:insert, text}) do
+    state = push_undo(state)
     {left, right} = split(state)
-    %{state | buffer: left <> text <> right, cursor: state.cursor + String.length(text)}
+
+    %{
+      state
+      | buffer: left <> text <> right,
+        cursor: state.cursor + String.length(text),
+        last_arg_state: nil
+    }
   end
 
   def handle(%__MODULE__{} = state, :newline) do
@@ -374,9 +438,10 @@ defmodule Alchemsh.Editor do
   def handle(%__MODULE__{cursor: 0} = state, :backspace), do: state
 
   def handle(state, :backspace) do
+    state = push_undo(state)
     {left, right} = split(state)
     left = String.slice(left, 0, String.length(left) - 1)
-    %{state | buffer: left <> right, cursor: state.cursor - 1}
+    %{state | buffer: left <> right, cursor: state.cursor - 1, last_arg_state: nil}
   end
 
   def handle(state, :delete) do
@@ -385,31 +450,74 @@ defmodule Alchemsh.Editor do
     if right == "" do
       state
     else
+      state = push_undo(state)
       <<_ch::utf8, rest::binary>> = right
-      %{state | buffer: left <> rest}
+      %{state | buffer: left <> rest, last_arg_state: nil}
     end
   end
 
   def handle(state, :kill_end) do
-    {left, _right} = split(state)
-    %{state | buffer: left, cursor: String.length(left)}
+    {left, right} = split(state)
+
+    if right == "" do
+      state
+    else
+      state = state |> push_undo() |> push_kill(right)
+      %{state | buffer: left, cursor: String.length(left), last_arg_state: nil}
+    end
   end
 
   def handle(state, :kill_start) do
-    {_left, right} = split(state)
-    %{state | buffer: right, cursor: 0}
+    {left, right} = split(state)
+
+    if left == "" do
+      state
+    else
+      state = state |> push_undo() |> push_kill(left)
+      %{state | buffer: right, cursor: 0, last_arg_state: nil}
+    end
   end
 
   def handle(state, :kill_word) do
     {left, right} = split(state)
     trimmed = String.replace(left, ~r/\s*\S+\s*$/u, "")
-    %{state | buffer: trimmed <> right, cursor: String.length(trimmed)}
+    killed = String.slice(left, String.length(trimmed), String.length(left))
+
+    if killed == "" do
+      state
+    else
+      state = state |> push_undo() |> push_kill(killed)
+      %{state | buffer: trimmed <> right, cursor: String.length(trimmed), last_arg_state: nil}
+    end
   end
 
   def handle(state, :kill_word_forward) do
     {left, right} = split(state)
     trimmed = String.replace(right, ~r/^\s*\S+/u, "")
-    %{state | buffer: left <> trimmed}
+    killed = String.slice(right, 0, String.length(right) - String.length(trimmed))
+
+    if killed == "" do
+      state
+    else
+      state = state |> push_undo() |> push_kill(killed)
+      %{state | buffer: left <> trimmed, last_arg_state: nil}
+    end
+  end
+
+  def handle(%__MODULE__{kill_ring: [top | _]} = state, :yank) do
+    handle(state, {:insert, top})
+  end
+
+  def handle(state, :yank), do: state
+
+  def handle(%__MODULE__{undo_stack: [{prev_buf, prev_cur} | rest]} = state, :undo) do
+    %{state | buffer: prev_buf, cursor: prev_cur, undo_stack: rest, last_arg_state: nil}
+  end
+
+  def handle(state, :undo), do: state
+
+  def handle(state, :last_arg) do
+    insert_last_arg(state)
   end
 
   def handle(%__MODULE__{cursor: c} = state, :transpose) when c > 0 do
@@ -437,8 +545,22 @@ defmodule Alchemsh.Editor do
   def handle(state, :eof), do: handle(state, :delete)
   def handle(state, :enter), do: {:submit, state.buffer}
   def handle(state, action)
-      when action in [:ignore, :clear, :cancel, :escape, :shift_tab, :dir_picker, :toggle_filter],
+      when action in [
+             :ignore,
+             :clear,
+             :cancel,
+             :escape,
+             :shift_tab,
+             :dir_picker,
+             :file_picker,
+             :edit_external,
+             :ctrl_x,
+             :toggle_filter,
+             :toggle_status_filter
+           ],
       do: state
+
+  def handle(state, {:key, _}), do: state
 
   def handle(state, :up) do
     case move_line_up(state) do
@@ -512,25 +634,92 @@ defmodule Alchemsh.Editor do
     if size == 0 do
       state
     else
-      index = max((state.index || size) - 1, 0)
-      entry = elem(state.history_tuple, index)
-      draft = if state.index == nil, do: state.buffer, else: state.draft
-      %{state | buffer: entry, cursor: String.length(entry), index: index, draft: draft}
+      {draft, prefix?} =
+        if state.index == nil do
+          d = state.buffer
+          p? = d != "" and not String.contains?(d, "\n")
+          {d, p?}
+        else
+          {state.draft, state.prefix_search}
+        end
+
+      start = (state.index || size) - 1
+
+      next_idx =
+        cond do
+          prefix? ->
+            case find_prev_prefix(state.history_tuple, draft, start) do
+              nil when state.index == nil -> max(start, 0)
+              nil -> state.index
+              found -> found
+            end
+
+          true ->
+            max(start, 0)
+        end
+
+      if next_idx == nil do
+        state
+      else
+        entry = elem(state.history_tuple, next_idx)
+        use_prefix = prefix? and String.starts_with?(entry, draft)
+
+        %{
+          state
+          | buffer: entry,
+            cursor: String.length(entry),
+            index: next_idx,
+            draft: draft,
+            prefix_search: use_prefix,
+            last_arg_state: nil
+        }
+      end
     end
   end
 
   defp history_down(%__MODULE__{index: nil} = state), do: state
 
   defp history_down(state) do
-    index = state.index + 1
     size = tuple_size(state.history_tuple)
 
-    if index >= size do
-      %{state | buffer: state.draft, cursor: String.length(state.draft), index: nil}
-    else
-      entry = elem(state.history_tuple, index)
-      %{state | buffer: entry, cursor: String.length(entry), index: index}
+    next_idx =
+      if state.prefix_search do
+        find_next_prefix(state.history_tuple, state.draft, state.index + 1, size)
+      else
+        if state.index + 1 < size, do: state.index + 1, else: nil
+      end
+
+    case next_idx do
+      nil ->
+        %{
+          state
+          | buffer: state.draft,
+            cursor: String.length(state.draft),
+            index: nil,
+            prefix_search: false,
+            last_arg_state: nil
+        }
+
+      idx ->
+        entry = elem(state.history_tuple, idx)
+        %{state | buffer: entry, cursor: String.length(entry), index: idx, last_arg_state: nil}
     end
+  end
+
+  defp find_prev_prefix(_tuple, _prefix, idx) when idx < 0, do: nil
+
+  defp find_prev_prefix(tuple, prefix, idx) do
+    if String.starts_with?(elem(tuple, idx), prefix),
+      do: idx,
+      else: find_prev_prefix(tuple, prefix, idx - 1)
+  end
+
+  defp find_next_prefix(_tuple, _prefix, idx, size) when idx >= size, do: nil
+
+  defp find_next_prefix(tuple, prefix, idx, size) do
+    if String.starts_with?(elem(tuple, idx), prefix),
+      do: idx,
+      else: find_next_prefix(tuple, prefix, idx + 1, size)
   end
 
   defp move_line_up(state) do
@@ -641,14 +830,16 @@ defmodule Alchemsh.Editor do
     %{state | buffer: head <> tail, cursor: String.length(head)}
   end
 
-  defp refresh_picker(state, %{kind: :dir, pool: pool, query: q} = s) do
+  defp refresh_picker(state, %{kind: kind, pool: pool, query: q} = s)
+       when kind in [:dir, :file] do
     matches = rank_fuzzy(pool, q, 8)
     s = %{s | matches: matches, selected: 0}
     %{state | search: s}
   end
 
   defp refresh_picker(state, %{kind: :history, query: q, cwd_only: cwd_only} = s) do
-    pool = history_pool(state, cwd_only)
+    status_ok_only = Map.get(s, :status_ok_only, false)
+    pool = history_pool(state, cwd_only, status_ok_only)
     matches = rank_fuzzy(pool, q, 8)
     apply_picker_selection(state, %{s | matches: matches, selected: 0})
   end
@@ -665,18 +856,89 @@ defmodule Alchemsh.Editor do
 
   defp apply_picker_selection(state, s), do: %{state | search: s}
 
-  defp history_pool(state, true) when state.history_meta != [] and state.cwd != "" do
-    state.history_meta
-    |> Enum.filter(&(&1["cwd"] == state.cwd))
-    |> Enum.map(& &1["cmd"])
-    |> Enum.reverse()
-    |> Enum.uniq()
+  defp history_pool(state, cwd_only, status_ok_only) do
+    if state.history_meta != [] and (cwd_only or status_ok_only) do
+      state.history_meta
+      |> Enum.filter(fn entry ->
+        cwd_match = not cwd_only or state.cwd == "" or entry["cwd"] == state.cwd
+        ok_match = not status_ok_only or (entry["status"] || 0) == 0
+        cwd_match and ok_match
+      end)
+      |> Enum.map(& &1["cmd"])
+      |> Enum.reverse()
+      |> Enum.uniq()
+    else
+      state.history
+      |> Enum.reverse()
+      |> Enum.uniq()
+    end
   end
 
-  defp history_pool(state, _cwd_only) do
-    state.history
-    |> Enum.reverse()
-    |> Enum.uniq()
+  defp push_undo(state) do
+    entry = {state.buffer, state.cursor}
+    stack = [entry | Enum.take(state.undo_stack, 49)]
+    %{state | undo_stack: stack}
+  end
+
+  defp push_kill(state, ""), do: state
+
+  defp push_kill(state, text) do
+    %{state | kill_ring: [text | Enum.take(state.kill_ring, 19)]}
+  end
+
+  defp insert_picked_file(state, file) do
+    rendered =
+      if String.match?(file, ~r/[\s'"\\$|&;<>()\[\]{}*?~`#]/),
+        do: Alchemsh.Quote.sh(file),
+        else: file
+
+    {left, _right} = split(state)
+    sep = if left != "" and not String.ends_with?(left, [" ", "\t", "\n", "=", "/", "\""]), do: " ", else: ""
+    handle(state, {:insert, sep <> rendered})
+  end
+
+  defp insert_last_arg(state) do
+    size = tuple_size(state.history_tuple)
+
+    if size == 0 do
+      state
+    else
+      {base_buf, base_cur, next_idx} =
+        case state.last_arg_state do
+          {buf, cur, prev_idx} when prev_idx > 0 -> {buf, cur, prev_idx - 1}
+          {buf, cur, _} -> {buf, cur, size - 1}
+          nil -> {state.buffer, state.cursor, size - 1}
+        end
+
+      case find_last_arg_from(state.history_tuple, next_idx) do
+        nil ->
+          state
+
+        {idx, arg} ->
+          state = if state.last_arg_state == nil, do: push_undo(state), else: state
+          {left, right} = String.split_at(base_buf, base_cur)
+          next_buf = left <> arg <> right
+
+          %{
+            state
+            | buffer: next_buf,
+              cursor: base_cur + String.length(arg),
+              last_arg_state: {base_buf, base_cur, idx}
+          }
+      end
+    end
+  end
+
+  defp find_last_arg_from(_tuple, idx) when idx < 0, do: nil
+
+  defp find_last_arg_from(tuple, idx) do
+    entry = elem(tuple, idx)
+    tokens = String.split(String.trim(entry), ~r/\s+/, trim: true)
+
+    case List.last(tokens) do
+      nil -> find_last_arg_from(tuple, idx - 1)
+      arg -> {idx, arg}
+    end
   end
 
   defp rank_fuzzy(pool, "", limit), do: Enum.take(pool, limit)

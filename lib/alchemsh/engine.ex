@@ -91,8 +91,47 @@ defmodule Alchemsh.Engine do
     case result do
       {:ok, value, ctx} -> {:elixir, value, ctx}
       {:interrupted, ctx} -> {:interrupted, ctx}
-      {:error, message, ctx} -> {:error, message, %{ctx | last_status: 1}}
+      {:error, message, ctx} ->
+        {message, ctx} = maybe_suggest_not_found(line, message, ctx)
+        {:error, message, %{ctx | last_status: 1}}
     end
+  end
+
+  defp maybe_suggest_not_found(line, message, ctx) do
+    trimmed = String.trim(line)
+
+    case String.split(trimmed, ~r/\s+/, parts: 2, trim: true) do
+      [cmd | _] ->
+        if String.match?(cmd, ~r/^[a-zA-Z_][a-zA-Z0-9_.-]*$/) and
+             not String.contains?(trimmed, ["(", "=", "|>", "."]) and
+             not Keyword.has_key?(ctx.binding || [], String.to_atom(cmd)) do
+          hint = Alchemsh.Suggest.format_hint(cmd, ctx)
+          ctx = run_not_found_hooks(cmd, ctx)
+          {message <> hint, ctx}
+        else
+          {message, ctx}
+        end
+
+      _ ->
+        {message, ctx}
+    end
+  rescue
+    _ -> {message, ctx}
+  end
+
+  defp run_not_found_hooks(cmd, ctx) do
+    funs = Map.get(ctx.hooks || %{}, :not_found, [])
+
+    Enum.reduce(funs, ctx, fn fun, acc ->
+      try do
+        case fun.(cmd, acc) do
+          %Context{} = next -> next
+          _ -> acc
+        end
+      rescue
+        _ -> acc
+      end
+    end)
   end
 
   defp eval_shell(line, ctx, opts) do

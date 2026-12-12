@@ -493,7 +493,10 @@ All 31 builtin names registered in `Alchemsh.Which.builtins/0` and handled by
 | `which` | `which name` | Report whether `name` is a shell builtin, an alias (with target), or an executable path on `$PATH`. Status `1` if missing arg or not found. | `which git` |
 | `type` | `type name` | Exact synonym for `which`. | `type cd` |
 | `command` | `command name [args...]` | Run `name` bypassing `ctx.aliases` (still resolves builtins and `$PATH` executables, preserving redirects). Status `1` if no args. | `command ls -la` |
-| `source` | `source file` | Read `file` (expanded via `Which.expand_path/2`) and evaluate its lines in the current session via `Engine.run_source/3` (`record: false`). Status `1` if missing arg or file unreadable. | `source ./env.sh` |
+| `source` | `source file` | Read `file` (expanded via `Which.expand_path/2`) and evaluate its lines in the current session via `Engine.run_source/3` (`record: false`). Status `1` if missing arg or file unreadable. | `source ./env.exs` |
+| `source-sh` | `source-sh file [args...]` | Source a POSIX/Bash shell script in a subshell, diff its `env -0` and `pwd`, and apply exported variables, `$PATH` updates, unsets, and `cd` directly into the live `alchemsh` session. | `source-sh .venv/bin/activate` |
+| `bind` | `bind [key [command...]]` | List custom keybindings (no args), inspect one key, or bind a key spec (`alt-g`, `ctrl-x ctrl-g`, `c-j`) to a shell command. For Elixir widget functions use `Alchemsh.bind/2`. | `bind alt-g git status` |
+| `unbind` | `unbind key...` | Remove one or more custom keybindings. | `unbind alt-g` |
 | `help` | `help` | Print concise summary of builtins, splice syntax, and auto-imported helpers. | `help` |
 | `exit` | `exit [code]` | Exit the shell with integer `code` (default `ctx.last_status \|\| 0`). Non-numeric arg prints error and returns status `2`. | `exit`, `exit 0` |
 | `quit` | `quit [code]` | Exact synonym for `exit`. | `quit` |
@@ -553,10 +556,14 @@ the host Elixir's `mix` (and sibling `eex`) ebin paths via
 | `unabbr/1` | `Alchemsh.unabbr(name)` | Delete abbreviation `name`. | `:ok` |
 | `cd/1` | `Alchemsh.cd(path)` | Change directory via `cd` builtin; raises `Alchemsh.Error` on failure. | `String.t()` (new `cwd`) |
 | `prompt/1` | `Alchemsh.prompt(fun \| nil)` | Register custom header function `fn ctx -> iodata end` (disables Starship while set), or `nil` to restore default/Starship. | `:ok` |
-| `config/1` | `Alchemsh.config(opts)` | Merge keyword list or map into `ctx.config`. | `map()` (merged config) |
+| `rprompt/1` | `Alchemsh.rprompt(fun \| nil)` | Register custom right-prompt function `fn ctx -> iodata end`, or `nil` to restore default duration/status right prompt. | `:ok` |
+| `bind/2` | `Alchemsh.bind(spec, target)` | Bind normalized key spec (`"alt-g"`, `"ctrl-x ctrl-e"`, `"c-j"`) to an editor action atom, command string, `fn buf -> new_buf end`, or `fn buf, ctx -> new_buf \| {:submit, line} \| {:ok, buf, ctx} end`. | `:ok` |
+| `unbind/1` | `Alchemsh.unbind(spec)` | Remove a custom keybinding. | `:ok` |
+| `config/1` | `Alchemsh.config(opts)` | Merge keyword list or map into `ctx.config` (`auto_cd`, `raise_on_error`, `highlight`, `autosuggest`, `git_dirty`, `vi_mode`, `starship`, `shell_integration`, `transient_prompt`, `rprompt`, `external_completer`, `auto_venv`). | `map()` (merged config) |
 | `on_precmd/1` | `Alchemsh.on_precmd(fun)` | Append 1-arity hook `fn ctx -> ctx \| any end` run before each top-level prompt. | `:ok` |
 | `on_postcmd/1` | `Alchemsh.on_postcmd(fun)` | Append 4-arity hook `fn ctx, line, status, duration_ms -> ctx \| any end` run after each command. | `:ok` |
 | `on_chdir/1` | `Alchemsh.on_chdir(fun)` | Append 2-arity hook `fn ctx, old_cwd -> ctx \| any end` run after `cd`. | `:ok` |
+| `on_not_found/1` | `Alchemsh.on_not_found(fun)` | Append 2-arity hook `fn cmd, ctx -> ctx \| any end` invoked on unknown command / exit 127 (alongside Damerau-Levenshtein "did you mean" hints from `Alchemsh.Suggest`). | `:ok` |
 | `last_result/0` | `Alchemsh.last_result()` | Return `current().last_result`. | `%Alchemsh.Result{} \| nil` |
 | `last_value/0` | `Alchemsh.last_value()` | Return `current().last_value`. | `term()` |
 | `deps/2` | `Alchemsh.deps(specs, opts \\ [])` | Install and load Mix/Hex/path deps at runtime via `Alchemsh.Deps.install/2` (`:force`, `:cache_dir`, `:verbose`). Raises `Alchemsh.Error` on error. | `:ok` |
@@ -609,8 +616,24 @@ All parser helpers accept either a `binary()` or an `%Alchemsh.Result{}`.
 | `hexdump/2` | `hexdump(data, opts \\ [])` | `:limit` (default `512`, or `:infinity`; appends `"... (N more bytes)"` when truncated), `:width` (default `16`, positive integer). Canonical plain-ASCII hex + `\|ascii\|` output. | `String.t()` |
 | `jsonl/1` | `jsonl(input)` | Splits on `\r\n` or `\n`, skips blank lines, decodes each line with `JSON.decode!/1`. | `[term()]` |
 | `csv/2` | `csv(input, opts \\ [])` | RFC-4180 parser (quoted fields, embedded delimiters/newlines, `""` escapes, `\r\n`/`\n`). `:headers` (default `true`; `false` returns list of row lists), `:delimiter` (default `","`). | `[map()] \| [[String.t()]]` |
+| `to_csv/2` | `to_csv(rows, opts \\ [])` | RFC-4180 CSV/TSV encoder accepting `[map()]` or `[[cell]]`. `:headers` (sorted keys by default, list, or `false`), `:delimiter` (default `","`). | `String.t()` |
+| `from_toml/1` | `from_toml(input)` | Zero-dependency TOML parser supporting `[tables]`, `[[array_of_tables]]`, dotted keys, multiline/literal strings, numbers, arrays, inline tables, and comments. | `map()` |
+| `to_toml/1` | `to_toml(map)` | Deterministic TOML serializer (scalars, `[section]` tables, `[[array_of_tables]]`). | `String.t()` |
 | `kv/2` | `kv(input, opts \\ [])` | Parses `KEY=VALUE` and `Key: Value` lines; skips blank and `#` lines; strips matching `'...'` or `"..."` quotes. `:sep` (default `:auto` prefers `=` before `:`, or explicit string like `"="` / `":"`). | `%{String.t() => String.t()}` |
 | `regex_table/2` | `regex_table(input, %Regex{})` | Matches each non-empty line. Returns `Regex.named_captures/2` maps if regex has named captures, else `Regex.run(..., capture: :all_but_first)` lists. Non-matching lines are skipped. | `[map()] \| [[String.t()]]` |
+
+#### Auto-Format File I/O, Clipboard, and Foreign-Shell Helpers (`Alchemsh.IOFormats`, `Alchemsh.Foreign`)
+
+| Helper | Signature | Options and Defaults | Return Shape |
+| --- | --- | --- | --- |
+| `open/1,2` | `open(path, opts \\ [])` | Auto-detects format by `:format` or extension (`.json`, `.jsonl`/`.ndjson`, `.csv`, `.tsv`, `.toml`, `.env`/`.ini`/`.properties`/`os-release`, raw binary fallback) and returns parsed Elixir data. | `term()` |
+| `save/2,3` | `save(data, path, opts \\ [])` | Auto-encodes by `:format` or extension (`.json`, `.jsonl`, `.csv`, `.tsv`, `.toml`, `.env`, raw text) and writes to disk (`mkdir: true` creates parent dirs). | `:ok` |
+| `clip/1,2` | `clip(data, opts \\ [])` | Formats `data` (binary, `[map()]` via `table/1`, map via JSON) and pipes to system clipboard (`wl-copy`, `pbcopy`, `xclip`, or `xsel`); returns `data` unchanged for mid-pipeline use. | `data` |
+| `paste/0,1` | `paste(opts \\ [])` | Reads text from system clipboard (`wl-paste`, `pbpaste`, `xclip`, `xsel`). `:trim` (default `false`). | `String.t()` |
+| `source_sh/1,2` | `source_sh(path, opts \\ [])` | Sources a POSIX/Bash script in a subshell, diffs `env -0` and `pwd`, and applies env/`$PATH`/`cd` changes to live session. `:shell`, `:args`, `:apply` (default `true`). | `{:ok, %{added, changed, removed, ctx}} \| {:error, String.t()}` |
+| `env_from/1,2` | `env_from(command, opts \\ [])` | Evaluates a POSIX shell command (or `eval: true` for `ssh-agent -s`-style stdout) and merges its environment diff into the live session. | `{:ok, %{added, changed, removed, ctx}} \| {:error, String.t()}` |
+| `activate_venv/0,1,2` | `activate_venv(dir \\ nil, opts \\ [])` | Pure-Elixir fast activation of `.venv`/`venv` (`VIRTUAL_ENV`, prepends `<venv>/bin` to `$PATH`). Automatically triggered on `cd` when `set auto_venv on`. | `{:ok, venv_path} \| {:error, String.t()}` |
+| `deactivate_venv/0,1` | `deactivate_venv(opts \\ [])` | Restores `$PATH`, `VIRTUAL_ENV`, and `PYTHONHOME` from an active virtualenv. | `:ok \| {:error, String.t()}` |
 
 #### OTP Supervised Services and File Watchers (`Alchemsh.Services`)
 
@@ -726,19 +749,23 @@ Shared options for `ssh_run/3`, `ssh_stream/3`, and `ssh_map/3`:
 | `Ctrl-F`, `Right` | `0x06`, `\e[C`, `\eOC` | Move cursor right 1 character (at end of buffer, accepts full autosuggestion) |
 | `Alt-B`, `Ctrl-Left`, `Alt-Left` | `\eb`, `\eB`, `\e[1;5D`, `\e[1;3D`, `\e[5D` | Move cursor backward one word |
 | `Alt-F`, `Ctrl-Right`, `Alt-Right` | `\ef`, `\eF`, `\e[1;5C`, `\e[1;3C`, `\e[5C` | Move cursor forward one word (at end of buffer, accepts next word of autosuggestion) |
-| `Ctrl-P`, `Up` | `0x10`, `\e[A`, `\eOA` | Move up a line in multiline buffer, or previous history entry at top line |
-| `Ctrl-N`, `Down` | `0x0E`, `\e[B`, `\eOB` | Move down a line in multiline buffer, or next history entry / restore draft at bottom line |
+| `Ctrl-P`, `Up` | `0x10`, `\e[A`, `\eOA` | Move up a line in multiline buffer, or prefix-filtered / previous history entry at top line |
+| `Ctrl-N`, `Down` | `0x0E`, `\e[B`, `\eOB` | Move down a line in multiline buffer, or prefix-filtered / next history entry / restore draft at bottom line |
 | `Backspace`, `Ctrl-H` | `0x7F`, `0x08` | Delete character before cursor |
 | `Delete` | `\e[3~` | Delete character under cursor |
 | `Ctrl-D` | `0x04` | Exit shell (`:eof`) on empty buffer; otherwise delete character under cursor |
-| `Ctrl-K` | `0x0B` | Kill from cursor to end of buffer |
-| `Ctrl-U` | `0x15` | Kill from start of buffer to cursor |
-| `Ctrl-W`, `Alt-Backspace` | `0x17`, `\e\x7f`, `\e\x08` | Kill word backward |
-| `Alt-D`, `Ctrl-Delete` | `\ed`, `\eD`, `\e[3;5~` | Kill word forward |
-| `Ctrl-T` | `0x14` | Transpose two characters at/before cursor |
+| `Ctrl-K` | `0x0B` | Kill from cursor to end of buffer (pushes to kill ring) |
+| `Ctrl-U` | `0x15` | Kill from start of buffer to cursor (pushes to kill ring) |
+| `Ctrl-W`, `Alt-Backspace` | `0x17`, `\e\x7f`, `\e\x08` | Kill word backward (pushes to kill ring) |
+| `Alt-D`, `Ctrl-Delete` | `\ed`, `\eD`, `\e[3;5~` | Kill word forward (pushes to kill ring) |
+| `Ctrl-Y` | `0x19` | Yank most recent killed text from kill ring at cursor |
+| `Ctrl-_` | `0x1F` | Undo last buffer edit (50-entry snapshot stack) |
+| `Alt-.` | `\e.` | Insert last argument from previous command; press again to cycle older history |
+| `Ctrl-X Ctrl-E`, `Alt-E` | `0x18 0x05`, `\ee`, `\eE` | Open current buffer in `$VISUAL` / `$EDITOR` / `vi` and reload edited content on exit |
+| `Ctrl-T` | `0x14` | Open fuzzy file picker (inserts selected path at cursor) |
 | `Ctrl-L` | `0x0C` | Clear screen (`\e[2J\e[H`), refresh terminal width, reprint header and prompt |
 | `Ctrl-C` | `0x03` | Abort current line (`^C`, sets `last_status: 130`) |
-| `Ctrl-R` | `0x12` | Open fuzzy history picker |
+| `Ctrl-R` | `0x12` | Open fuzzy history picker (`Ctrl-O` toggles cwd filter, `Ctrl-S` toggles status==0 filter, supports `*` wildcards) |
 | `Alt-C` | `\ec`, `\eC` | Open fuzzy directory picker |
 | `Tab` | `0x09` | Context-aware completion / open interactive completion menu |
 | `Space` | `" "` | Insert space (expands leading abbreviation first when cursor is at end of single-word buffer and not pasting) |

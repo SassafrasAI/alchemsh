@@ -75,7 +75,11 @@ lib/
     services.ex                # Lazy OTP DynamicSupervisor for supervised shell services & file watchers
     cluster.ex                 # Live distributed BEAM node attachment, RPC, multicall, node_info
     store.ex                   # ETS stash/TTL memo, pmap, retry, and hot-reloadable ~/.config/alchemsh/lib/*.ex
-    parsers.ex                 # Canonical hexdump, jsonl, RFC-4180 csv, kv, and regex_table parsers
+    parsers.ex                 # Canonical hexdump, jsonl, RFC-4180 csv, kv, cols, and regex_table parsers
+    io_formats.ex              # Zero-dep TOML parser/encoder, CSV encoder, auto-format open/save, clip/paste
+    foreign.ex                 # Foreign POSIX shell sourcing (source_sh/env_from) and Python venv activation
+    external_complete.ex       # External completer bridge (carapace JSON & fish TSV) with ETS cache
+    suggest.ex                 # Damerau-Levenshtein command typo suggestions ("did you mean")
     preprocessor.ex            # Rewrites $VAR, $(cmd), $[cmd], `cmd` inside Elixir
     quote.ex / result.ex / sigils.ex / error.ex
 test/

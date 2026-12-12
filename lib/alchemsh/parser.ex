@@ -275,6 +275,7 @@ defmodule Alchemsh.Parser do
       String.starts_with?(rest, "2>") -> {:ok, {:redir, :err}, 2}
       String.starts_with?(rest, "&>") -> {:ok, {:redir, :all}, 2}
       String.starts_with?(rest, ">") -> {:ok, {:redir, :out}, 1}
+      String.starts_with?(rest, "<(") -> :no
       String.starts_with?(rest, "<") -> {:ok, {:redir, :in}, 1}
       true -> :no
     end
@@ -338,6 +339,9 @@ defmodule Alchemsh.Parser do
     cond do
       String.starts_with?(rest, "$(") ->
         take_raw_group(input, i + 2, size, ?(, ?), ["$(" | acc])
+
+      String.starts_with?(rest, "<(") ->
+        take_raw_group(input, i + 2, size, ?(, ?), ["<(" | acc])
 
       String.starts_with?(rest, "\#{") ->
         take_raw_group(input, i + 2, size, ?{, ?}, ["\#{" | acc])

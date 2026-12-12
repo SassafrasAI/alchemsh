@@ -77,7 +77,8 @@ defmodule Alchemsh.Complete do
       [cmd | args] ->
         cond do
           String.starts_with?(token, "-") ->
-            help_flags(cmd, ctx)
+            ext = Alchemsh.ExternalComplete.candidates(cmd, args, token, ctx)
+            if ext != [], do: ext, else: help_flags(cmd, ctx)
 
           cmd in ["cd", "pushd"] ->
             files(token, ctx, dirs_only: true)
@@ -103,6 +104,9 @@ defmodule Alchemsh.Complete do
           cmd == "unabbr" ->
             Map.keys(ctx.abbrevs)
 
+          cmd == "unbind" ->
+            Map.keys(ctx.keybindings || %{})
+
           cmd == "unset" ->
             Map.keys(ctx.env)
 
@@ -110,7 +114,8 @@ defmodule Alchemsh.Complete do
             Alchemsh.History.top_dirs(ctx, token)
 
           true ->
-            files(token, ctx)
+            ext = Alchemsh.ExternalComplete.candidates(cmd, args, token, ctx)
+            ext ++ files(token, ctx)
         end
 
       [] ->

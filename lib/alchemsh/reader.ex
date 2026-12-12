@@ -16,6 +16,7 @@ defmodule Alchemsh.Reader do
     if Proc.tty?() and tty_path() do
       raw_read(prompt, ctx, opts)
     else
+      if opts[:header] != nil, do: IO.write(opts[:header] <> "\n")
       cooked(prompt, ctx)
     end
   end
@@ -33,10 +34,15 @@ defmodule Alchemsh.Reader do
     styled_prompt = Keyword.get(opts, :styled_prompt, false)
     cont_prompt = Keyword.get(opts, :continuation, "... ")
     header = Keyword.get(opts, :header, nil)
+    rprompt = Keyword.get(opts, :rprompt, "")
+    prompt_osc = Keyword.get(opts, :prompt_osc, "")
 
     case Proc.open_tty_stream() do
       {:ok, sock, {_rows, cols}} ->
+        Process.put(:alchemsh_tty_sock, sock)
         IO.write(@bracketed_paste_on)
+        if prompt_osc != "", do: IO.write(prompt_osc)
+        if header != nil, do: IO.write(header <> "\n")
 
         try do
           state =
@@ -53,29 +59,36 @@ defmodule Alchemsh.Reader do
             pasting: false,
             styled_prompt: styled_prompt,
             continuation: cont_prompt,
-            header: header
+            header: header,
+            rprompt: rprompt,
+            ctrl_x_pending: false,
+            source_kind: :sock
           }
 
           view = redraw(prompt, state, view, ctx)
           stream_loop(sock, prompt, state, ctx, "", view)
         after
           IO.write(@bracketed_paste_off)
-          Proc.close_tty_stream(sock)
+          active_sock = Process.delete(:alchemsh_tty_sock) || sock
+          Proc.close_tty_stream(active_sock)
         end
 
       :error ->
-        fallback_raw_read(prompt, ctx, vi, styled_prompt, cont_prompt, header)
+        fallback_raw_read(prompt, ctx, vi, styled_prompt, cont_prompt, header, rprompt, prompt_osc)
     end
   end
 
-  defp fallback_raw_read(prompt, ctx, vi, styled_prompt, cont_prompt, header) do
+  defp fallback_raw_read(prompt, ctx, vi, styled_prompt, cont_prompt, header, rprompt, prompt_osc) do
     case stty_save() do
       nil ->
+        if header != nil, do: IO.write(header <> "\n")
         cooked(prompt, ctx)
 
       saved ->
         stty_raw()
         IO.write(@bracketed_paste_on)
+        if prompt_osc != "", do: IO.write(prompt_osc)
+        if header != nil, do: IO.write(header <> "\n")
 
         try do
           case open_tty() do
@@ -98,7 +111,10 @@ defmodule Alchemsh.Reader do
                 pasting: false,
                 styled_prompt: styled_prompt,
                 continuation: cont_prompt,
-                header: header
+                header: header,
+                rprompt: rprompt,
+                ctrl_x_pending: false,
+                source_kind: :file
               }
 
               view = redraw(prompt, state, view, ctx)
@@ -207,6 +223,39 @@ defmodule Alchemsh.Reader do
     apply_actions(rest, source, prompt, state, ctx, pending, view)
   end
 
+  defp apply_actions([:file_picker | rest], source, prompt, state, ctx, pending, view) do
+    files = build_file_pool(ctx)
+    state = Editor.open_file_picker(state, files)
+    apply_actions(rest, source, prompt, state, ctx, pending, view)
+  end
+
+  defp apply_actions([:ctrl_x | rest], source, prompt, state, ctx, pending, view) do
+    apply_actions(rest, source, prompt, state, ctx, pending, %{view | ctrl_x_pending: true})
+  end
+
+  defp apply_actions([action | rest], source, prompt, state, ctx, pending, %{ctrl_x_pending: true} = view) do
+    view = %{view | ctrl_x_pending: false}
+    spec = Keys.action_to_spec(action)
+    chord = if spec, do: "ctrl-x " <> spec, else: nil
+
+    cond do
+      chord != nil and Map.has_key?(ctx.keybindings || %{}, chord) ->
+        run_user_binding(Map.fetch!(ctx.keybindings, chord), rest, source, prompt, state, ctx, pending, view)
+
+      action == :end ->
+        apply_actions([:edit_external | rest], source, prompt, state, ctx, pending, view)
+
+      true ->
+        apply_actions(rest, source, prompt, state, ctx, pending, view)
+    end
+  end
+
+  defp apply_actions([:edit_external | rest], source, prompt, state, ctx, pending, view) do
+    {edited, new_source} = edit_in_external_editor(state.buffer, source, ctx)
+    state = %{state | buffer: edited, cursor: String.length(edited), search: nil, menu: nil}
+    apply_actions(rest, new_source, prompt, state, ctx, pending, view)
+  end
+
   defp apply_actions([:tab | rest], source, prompt, %Editor{menu: menu} = state, ctx, pending, view)
        when not is_nil(menu) do
     state = Editor.handle(state, :tab)
@@ -228,6 +277,18 @@ defmodule Alchemsh.Reader do
   end
 
   defp apply_actions([action | rest], source, prompt, state, ctx, pending, view) do
+    spec = if is_nil(state.search) and is_nil(state.menu), do: Keys.action_to_spec(action), else: nil
+
+    case spec && Map.get(ctx.keybindings || %{}, spec) do
+      nil ->
+        dispatch_editor_action(action, rest, source, prompt, state, ctx, pending, view)
+
+      binding ->
+        run_user_binding(binding, rest, source, prompt, state, ctx, pending, view)
+    end
+  end
+
+  defp dispatch_editor_action(action, rest, source, prompt, state, ctx, pending, view) do
     state =
       if action == :enter and is_nil(state.search) and is_nil(state.menu),
         do: maybe_expand_abbrev(state, ctx),
@@ -235,11 +296,8 @@ defmodule Alchemsh.Reader do
 
     case Editor.handle(state, action) do
       {:submit, line} ->
-        # Redraw cleanly without completion menu before submitting
         view = if state.menu, do: redraw(prompt, %{state | menu: nil}, view, ctx), else: view
-        move_down = view.rows - 1 - view.cursor_row
-        if move_down > 0, do: IO.write("\e[#{move_down}B")
-        IO.write("\e[J\n")
+        maybe_transient_collapse(line, view, ctx)
         {:line, line, ctx}
 
       {:eof, _} ->
@@ -248,6 +306,71 @@ defmodule Alchemsh.Reader do
 
       state ->
         apply_actions(rest, source, prompt, state, ctx, pending, view)
+    end
+  end
+
+  defp run_user_binding(binding, rest, source, prompt, state, ctx, pending, view) do
+    cond do
+      is_atom(binding) ->
+        dispatch_editor_action(binding, rest, source, prompt, state, ctx, pending, view)
+
+      is_binary(binding) ->
+        maybe_transient_collapse(binding, view, ctx)
+        {:line, binding, ctx}
+
+      is_function(binding, 1) ->
+        case safe_call_binding(fn -> binding.(state.buffer) end) do
+          {:submit, line} when is_binary(line) ->
+            maybe_transient_collapse(line, view, ctx)
+            {:line, line, ctx}
+
+          new_buf when is_binary(new_buf) ->
+            state = %{state | buffer: new_buf, cursor: String.length(new_buf)}
+            apply_actions(rest, source, prompt, state, ctx, pending, view)
+
+          _ ->
+            apply_actions(rest, source, prompt, state, ctx, pending, view)
+        end
+
+      is_function(binding, 2) ->
+        case safe_call_binding(fn -> binding.(state.buffer, ctx) end) do
+          {:submit, line} when is_binary(line) ->
+            maybe_transient_collapse(line, view, ctx)
+            {:line, line, ctx}
+
+          {:ok, new_buf, %Alchemsh.Context{} = next_ctx} when is_binary(new_buf) ->
+            state = %{state | buffer: new_buf, cursor: String.length(new_buf)}
+            apply_actions(rest, source, prompt, state, next_ctx, pending, view)
+
+          new_buf when is_binary(new_buf) ->
+            state = %{state | buffer: new_buf, cursor: String.length(new_buf)}
+            apply_actions(rest, source, prompt, state, ctx, pending, view)
+
+          _ ->
+            apply_actions(rest, source, prompt, state, ctx, pending, view)
+        end
+
+      true ->
+        apply_actions(rest, source, prompt, state, ctx, pending, view)
+    end
+  end
+
+  defp safe_call_binding(fun) do
+    fun.()
+  rescue
+    _ -> nil
+  end
+
+  defp maybe_transient_collapse(line, view, ctx) do
+    if Map.get(ctx.config, :transient_prompt, false) and is_binary(view.header) and
+         view.header != "" and Proc.stdout_tty?() do
+      header_rows = length(String.split(view.header, "\n"))
+      up_total = view.cursor_row + header_rows
+      IO.write(["\e[#{up_total}A\r\e[J> ", line, "\n"])
+    else
+      move_down = view.rows - 1 - view.cursor_row
+      if move_down > 0, do: IO.write("\e[#{move_down}B")
+      IO.write("\e[J\n")
     end
   end
 
@@ -261,8 +384,14 @@ defmodule Alchemsh.Reader do
           p = "(dir-picker) `#{q}': "
           {p, p, "", "", 0, ""}
 
-        %{kind: :history, query: q, cwd_only: cwd_only, matches: matches} ->
+        %{kind: :file, query: q} ->
+          p = "(file-picker) `#{q}': "
+          {p, p, "", "", 0, ""}
+
+        %{kind: :history, query: q, cwd_only: cwd_only, matches: matches} = s ->
+          ok_only = Map.get(s, :status_ok_only, false)
           scope = if cwd_only, do: "cwd", else: "all"
+          scope = if ok_only, do: scope <> "|ok", else: scope
           tag = if matches == [] and q != "", do: "no match", else: scope
           p = "(history-search [#{tag}]) `#{q}': "
           {p, p, state.buffer, state.buffer, String.length(state.buffer), ""}
@@ -294,16 +423,20 @@ defmodule Alchemsh.Reader do
 
     up = if view.cursor_row > 0, do: "\e[#{view.cursor_row}A", else: ""
 
+    osc_b = if is_nil(state.search) and Prompt.shell_integration_enabled?(ctx), do: Prompt.osc133(:input_start), else: ""
+    rprompt = if is_nil(state.search) and ghost == "", do: Map.get(view, :rprompt, ""), else: ""
+
     {rendered_text, buf_rows, cursor_row, cursor_col} =
       layout(
         display_prompt,
-        styled_prompt,
+        styled_prompt <> osc_b,
         view.continuation,
         display_buf,
         rendered_buf,
         cursor_pos,
         cols,
-        ghost
+        ghost,
+        rprompt
       )
 
     {menu_block, menu_rows} =
@@ -327,7 +460,7 @@ defmodule Alchemsh.Reader do
     move_right = if cursor_col > 0, do: "\e[#{cursor_col}C", else: ""
 
     move_to_cursor =
-      if cursor_pos >= String.length(display_buf) and up_from_end == 0 and ghost == "" do
+      if cursor_pos >= String.length(display_buf) and up_from_end == 0 and ghost == "" and rprompt == "" do
         ""
       else
         move_up <> "\r" <> move_right
@@ -338,7 +471,7 @@ defmodule Alchemsh.Reader do
     %{view | rows: total_rows, cursor_row: cursor_row}
   end
 
-  defp layout(plain_prompt, styled_prompt, cont_prompt, plain_buf, styled_buf, cursor_pos, cols, ghost) do
+  defp layout(plain_prompt, styled_prompt, cont_prompt, plain_buf, styled_buf, cursor_pos, cols, ghost, rprompt) do
     plain_lines = String.split(plain_buf, "\n")
     styled_lines = String.split(styled_buf, "\n")
     last_idx = length(plain_lines) - 1
@@ -376,12 +509,131 @@ defmodule Alchemsh.Reader do
             ""
           end
 
-        {[p_styled <> s_line <> ghost_part | acc], row_acc + rows_for_line,
+        rprompt_part =
+          if idx == 0 and last_idx == 0 and rprompt != "" and ghost == "" do
+            rp_w = Prompt.visible_width(rprompt)
+            pad = cols - full_len - rp_w
+
+            if pad >= 2 do
+              String.duplicate(" ", pad) <> rprompt
+            else
+              ""
+            end
+          else
+            ""
+          end
+
+        {[p_styled <> s_line <> ghost_part <> rprompt_part | acc], row_acc + rows_for_line,
          offset + line_len + 1, c_row, c_col}
       end)
 
     rendered = rendered_lines |> Enum.reverse() |> Enum.join("\n")
     {rendered, max(total_rows, 1), cursor_row, cursor_col}
+  end
+
+  defp build_file_pool(ctx) do
+    cwd = ctx.cwd || File.cwd!()
+    walk_files(cwd, cwd, 0, []) |> Enum.reverse()
+  end
+
+  @ignored_dirs MapSet.new([".git", "_build", "deps", "node_modules", ".venv", "__pycache__", "target"])
+  @max_picked_files 800
+  @max_walk_depth 5
+
+  defp walk_files(_root, _dir, depth, acc)
+       when depth > @max_walk_depth or length(acc) >= @max_picked_files,
+       do: acc
+
+  defp walk_files(root, dir, depth, acc) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        names
+        |> Enum.sort()
+        |> Enum.reduce_while(acc, fn name, acc ->
+          if length(acc) >= @max_picked_files do
+            {:halt, acc}
+          else
+            full = Path.join(dir, name)
+            rel = Path.relative_to(full, root)
+
+            cond do
+              MapSet.member?(@ignored_dirs, name) ->
+                {:cont, acc}
+
+              File.dir?(full) ->
+                {:cont, walk_files(root, full, depth + 1, acc)}
+
+              true ->
+                {:cont, [rel | acc]}
+            end
+          end
+        end)
+
+      _ ->
+        acc
+    end
+  end
+
+  defp edit_in_external_editor(buffer, source, ctx) do
+    editor_cmd =
+      Alchemsh.Context.get_env(ctx, "VISUAL") ||
+        Alchemsh.Context.get_env(ctx, "EDITOR") ||
+        System.get_env("VISUAL") ||
+        System.get_env("EDITOR") ||
+        "vi"
+
+    tmp = Path.join(System.tmp_dir!(), "alchemsh-edit-#{System.unique_integer([:positive])}.exs")
+    File.write!(tmp, buffer)
+
+    # Pause raw mode cleanly so the external editor owns /dev/tty
+    case source do
+      {:sock, sock} ->
+        IO.write(@bracketed_paste_off)
+        Proc.close_tty_stream(sock)
+
+      _ ->
+        :ok
+    end
+
+    try do
+      parts = String.split(editor_cmd, ~r/\s+/, trim: true)
+
+      case parts do
+        [exe | args] ->
+          resolved = Alchemsh.Which.find(exe, ctx) || exe
+          Proc.run_direct(resolved, [exe | args ++ [tmp]], ctx, mode: :foreground)
+
+        _ ->
+          :ok
+      end
+
+      edited =
+        case File.read(tmp) do
+          {:ok, text} -> String.trim_trailing(text, "\n")
+          _ -> buffer
+        end
+
+      new_source =
+        case source do
+          {:sock, _} ->
+            case Proc.open_tty_stream() do
+              {:ok, new_sock, _} ->
+                Process.put(:alchemsh_tty_sock, new_sock)
+                IO.write(@bracketed_paste_on)
+                {:sock, new_sock}
+
+              _ ->
+                source
+            end
+
+          other ->
+            other
+        end
+
+      {edited, new_source}
+    after
+      File.rm(tmp)
+    end
   end
 
   defp build_dir_pool(ctx) do

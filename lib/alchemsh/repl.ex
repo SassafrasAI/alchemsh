@@ -13,24 +13,40 @@ defmodule Alchemsh.REPL do
     ctx = ctx || Context.new()
     ctx = History.load(ctx)
     ctx = if Keyword.get(opts, :rc, true), do: load_rc(ctx), else: ctx
+    ctx = if Map.get(ctx.config, :auto_venv, false), do: Alchemsh.Foreign.venv_chdir_hook(ctx, nil), else: ctx
     ctx = Alchemsh.AutoEnv.sync(ctx)
     loop(ctx, nil, opts)
   end
 
   defp loop(ctx, pending, opts) do
     ctx = Alchemsh.Proc.reap(ctx)
+    ctx = if pending == nil, do: History.sync(ctx), else: ctx
     ctx = if pending == nil, do: run_hooks(ctx, :precmd, []), else: ctx
 
     {prompt, read_opts} =
       if pending == nil do
         rendered = Prompt.render(ctx)
-        if rendered.header != nil, do: IO.write(rendered.header <> "\n")
+
+        prompt_osc =
+          if Prompt.shell_integration_enabled?(ctx) do
+            cwd = ctx.cwd || File.cwd!()
+            title = "alchemsh: " <> Path.basename(cwd)
+            IO.iodata_to_binary([Prompt.osc7(cwd), Prompt.osc0(title), Prompt.osc133(:prompt_start)])
+          else
+            ""
+          end
 
         {rendered.prompt,
-         [styled_prompt: rendered.styled, continuation: rendered.continuation, header: rendered.header]}
+         [
+           styled_prompt: rendered.styled,
+           continuation: rendered.continuation,
+           header: rendered.header,
+           rprompt: rendered.rprompt,
+           prompt_osc: prompt_osc
+         ]}
       else
         cont = Process.get(:alchemsh_starship_cont) || "... "
-        {cont, [styled_prompt: Prompt.starship_enabled?(ctx), continuation: cont, header: nil]}
+        {cont, [styled_prompt: Prompt.starship_enabled?(ctx), continuation: cont, header: nil, rprompt: "", prompt_osc: ""]}
       end
 
     case Reader.read(prompt, ctx, read_opts) do
@@ -38,6 +54,7 @@ defmodule Alchemsh.REPL do
         System.halt(ctx.last_status || 0)
 
       {:interrupt, ctx} ->
+        if Prompt.shell_integration_enabled?(ctx), do: IO.write(Prompt.osc133_done(130))
         loop(%{ctx | last_status: 130, last_duration_ms: 0}, nil, opts)
 
       {:line, line, ctx} ->
@@ -50,6 +67,10 @@ defmodule Alchemsh.REPL do
     ctx = Alchemsh.commit(ctx)
     t0 = System.monotonic_time(:millisecond)
 
+    if pending == nil and Prompt.shell_integration_enabled?(ctx) do
+      IO.write([Prompt.osc0("alchemsh: " <> String.trim(text)), Prompt.osc133(:cmd_start)])
+    end
+
     case Engine.eval(text, ctx, save_history: pending == nil) do
       {:continue, _kind, ctx} ->
         loop(ctx, text, opts)
@@ -60,6 +81,7 @@ defmodule Alchemsh.REPL do
       {:error, message, ctx} ->
         dur = System.monotonic_time(:millisecond) - t0
         IO.puts(:stderr, "alchemsh: #{message}")
+        if Prompt.shell_integration_enabled?(ctx), do: IO.write(Prompt.osc133_done(1))
         ctx = %{ctx | last_status: 1, last_duration_ms: dur}
         ctx = run_hooks(ctx, :postcmd, [text, 1, dur])
         loop(ctx, nil, opts)
@@ -70,6 +92,7 @@ defmodule Alchemsh.REPL do
       {:interrupted, ctx} ->
         dur = System.monotonic_time(:millisecond) - t0
         IO.puts(:stderr, "^C")
+        if Prompt.shell_integration_enabled?(ctx), do: IO.write(Prompt.osc133_done(130))
         ctx = %{ctx | last_status: 130, last_duration_ms: dur}
         ctx = run_hooks(ctx, :postcmd, [text, 130, dur])
         loop(ctx, nil, opts)
@@ -77,6 +100,7 @@ defmodule Alchemsh.REPL do
       {:elixir, value, ctx} ->
         dur = System.monotonic_time(:millisecond) - t0
         unless ctx.last_shown, do: show_elixir(value)
+        if Prompt.shell_integration_enabled?(ctx), do: IO.write(Prompt.osc133_done(ctx.last_status || 0))
         ctx = %{ctx | last_duration_ms: dur, last_shown: false}
         ctx = run_hooks(ctx, :postcmd, [text, ctx.last_status, dur])
         loop(ctx, nil, opts)
@@ -84,6 +108,7 @@ defmodule Alchemsh.REPL do
       {:shell, result, ctx} ->
         dur = System.monotonic_time(:millisecond) - t0
         show_shell(result)
+        if Prompt.shell_integration_enabled?(ctx), do: IO.write(Prompt.osc133_done(result.status || 0))
         ctx = %{ctx | last_duration_ms: dur}
         ctx = run_hooks(ctx, :postcmd, [text, result.status, dur])
         loop(ctx, nil, opts)

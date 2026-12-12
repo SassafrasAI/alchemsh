@@ -16,18 +16,112 @@ defmodule Alchemsh.Prompt do
 
   @doc """
   Render the prompt for `ctx`. Returns:
-    `%{header: binary | nil, prompt: binary, continuation: binary, styled: boolean}`
+    `%{header: binary | nil, prompt: binary, rprompt: binary, continuation: binary, styled: boolean}`
   """
   def render(ctx, opts \\ []) do
-    if starship_enabled?(ctx) do
-      case render_starship(ctx, opts) do
-        {:ok, rendered} -> rendered
-        :error -> render_builtin(ctx)
+    rendered =
+      if starship_enabled?(ctx) do
+        case render_starship(ctx, opts) do
+          {:ok, r} -> r
+          :error -> render_builtin(ctx)
+        end
+      else
+        render_builtin(ctx)
+      end
+
+    Map.put(rendered, :rprompt, rprompt(ctx))
+  end
+
+  @doc """
+  Render an optional right-aligned prompt segment (duration / status or custom
+  `ctx.rprompt_fn`).
+  """
+  def rprompt(%{rprompt_fn: fun} = ctx) when is_function(fun, 1) do
+    to_string(fun.(ctx))
+  rescue
+    _ -> ""
+  end
+
+  def rprompt(ctx) do
+    if Map.get(ctx.config, :rprompt, true) and not starship_enabled?(ctx) do
+      parts = []
+
+      parts =
+        if (ctx.last_duration_ms || 0) >= 500 do
+          [format_rprompt_duration(ctx.last_duration_ms) | parts]
+        else
+          parts
+        end
+
+      parts =
+        if (ctx.last_status || 0) != 0 do
+          ["exit #{ctx.last_status}" | parts]
+        else
+          parts
+        end
+
+      case parts do
+        [] ->
+          ""
+
+        items ->
+          text = Enum.join(items, " | ")
+
+          if Alchemsh.Proc.stdout_tty?() do
+            IO.ANSI.faint() <> text <> IO.ANSI.reset()
+          else
+            text
+          end
       end
     else
-      render_builtin(ctx)
+      ""
     end
   end
+
+  @doc "True when OSC 7 / OSC 133 / OSC 0 shell integration should be emitted."
+  def shell_integration_enabled?(ctx) do
+    setting = Map.get(ctx.config, :shell_integration, true)
+    term = Alchemsh.Context.get_env(ctx, "TERM") || System.get_env("TERM")
+    setting != false and term != "dumb" and Alchemsh.Proc.stdout_tty?()
+  end
+
+  @doc "OSC 7 working directory notification (`file://host/path`)."
+  def osc7(cwd) when is_binary(cwd) do
+    host =
+      case :inet.gethostname() do
+        {:ok, name} -> List.to_string(name)
+        _ -> "localhost"
+      end
+
+    "\e]7;file://" <> host <> URI.encode(cwd, &(&1 == ?/ or URI.char_unreserved?(&1))) <> "\e\\"
+  end
+
+  @doc "OSC 133 FinalTerm semantic prompt markers (:prompt_start, :input_start, :cmd_start)."
+  def osc133(:prompt_start), do: "\e]133;A\e\\"
+  def osc133(:input_start), do: "\e]133;B\e\\"
+  def osc133(:cmd_start), do: "\e]133;C\e\\"
+
+  @doc "OSC 133;D;<exit_code> command completion marker."
+  def osc133_done(status) when is_integer(status), do: "\e]133;D;#{status}\e\\"
+  def osc133_done(_), do: "\e]133;D;0\e\\"
+
+  @doc "OSC 0 terminal window/tab title."
+  def osc0(title) when is_binary(title) do
+    clean = title |> String.replace(~r/[\x00-\x1f\x7f]/, " ") |> String.slice(0, 80)
+    "\e]0;" <> clean <> "\a"
+  end
+
+  defp format_rprompt_duration(ms) when ms >= 60_000 do
+    mins = div(ms, 60_000)
+    secs = rem(ms, 60_000) / 1000.0
+    "#{mins}m#{Float.round(secs, 1)}s"
+  end
+
+  defp format_rprompt_duration(ms) when ms >= 1000 do
+    "#{Float.round(ms / 1000.0, 1)}s"
+  end
+
+  defp format_rprompt_duration(ms), do: "#{ms}ms"
 
   def starship_enabled?(ctx) do
     setting = Map.get(ctx.config, :starship, :auto)

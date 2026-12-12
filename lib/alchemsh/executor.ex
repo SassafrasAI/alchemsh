@@ -9,22 +9,34 @@ defmodule Alchemsh.Executor do
 
   def run(%Script{seqs: seqs, background: background}, ctx, opts \\ []) do
     opts = if background, do: Keyword.put(opts, :mode, :background), else: opts
+    prev_psub = Process.put(:alchemsh_proc_sub_files, [])
 
-    case run_seqs(seqs, ctx, opts, nil) do
-      {:ok, %Result{} = result, ctx} ->
-        {:shell, result, %{ctx | last_status: result.status, last_result: result}}
+    try do
+      case run_seqs(seqs, ctx, opts, nil) do
+        {:ok, %Result{} = result, ctx} ->
+          {:shell, result, %{ctx | last_status: result.status, last_result: result}}
 
-      {:ok, nil, ctx} ->
-        {:shell, %Result{}, ctx}
+        {:ok, nil, ctx} ->
+          {:shell, %Result{}, ctx}
 
-      {:ok, value, ctx} ->
-        {:elixir, value, %{ctx | last_status: 0}}
+        {:ok, value, ctx} ->
+          {:elixir, value, %{ctx | last_status: 0}}
 
-      {:error, message, ctx} ->
-        {:error, message, %{ctx | last_status: 1}}
+        {:error, message, ctx} ->
+          {:error, message, %{ctx | last_status: 1}}
 
-      {:exit, code, ctx} ->
-        {:exit, code, ctx}
+        {:exit, code, ctx} ->
+          {:exit, code, ctx}
+      end
+    after
+      files = Process.get(:alchemsh_proc_sub_files, [])
+      Enum.each(files, &File.rm/1)
+
+      if prev_psub == nil do
+        Process.delete(:alchemsh_proc_sub_files)
+      else
+        Process.put(:alchemsh_proc_sub_files, prev_psub)
+      end
     end
   end
 
@@ -463,7 +475,14 @@ defmodule Alchemsh.Executor do
                 assigns: Enum.map(extra_env, fn {k, v} -> {k, lit_word(v)} end)
               }
 
-              external_via_shell(lit_cmd, ctx, opts, input)
+              case external_via_shell(lit_cmd, ctx, opts, input) do
+                {:ok, %Result{status: 127} = res, next_ctx} ->
+                  next_ctx = handle_not_found(cmd, next_ctx, opts)
+                  {:ok, res, next_ctx}
+
+                other ->
+                  other
+              end
 
             executable ->
               Alchemsh.Proc.run_direct(
@@ -806,6 +825,26 @@ defmodule Alchemsh.Executor do
 
   defp value_result(other, argv, ctx) do
     {:ok, %Result{out: inspect(other) <> "\n", argv: argv}, ctx}
+  end
+
+  defp handle_not_found(cmd, ctx, opts) do
+    unless Keyword.get(opts, :mode) == :capture do
+      hint = Alchemsh.Suggest.format_hint(cmd, ctx)
+      if hint != "", do: IO.puts(:stderr, "alchemsh: #{cmd}: command not found#{hint}")
+    end
+
+    funs = Map.get(ctx.hooks || %{}, :not_found, [])
+
+    Enum.reduce(funs, ctx, fn fun, acc ->
+      try do
+        case fun.(cmd, acc) do
+          %Alchemsh.Context{} = next -> next
+          _ -> acc
+        end
+      rescue
+        _ -> acc
+      end
+    end)
   end
 
   defp extra_words(values), do: Enum.map(values, &lit_word/1)

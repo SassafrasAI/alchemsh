@@ -382,6 +382,11 @@ defmodule Alchemsh.Text do
     {%{state | stack: [:cmd | stack], prev: ?(}, 2}
   end
 
+  defp advance(%{stack: [mode | _] = stack} = state, <<"<(", _::binary>>, _char, _bytes)
+       when mode in [:code, :cmd, :brace, :bracket, :paren] do
+    {%{state | stack: [:cmd | stack], prev: ?(}, 2}
+  end
+
   defp advance(%{stack: [mode | _] = stack} = state, <<prefix::binary-size(2), _::binary>>, _char, _bytes)
        when mode in [:code, :cmd, :brace, :bracket, :paren] and prefix in ["\#{", "@{", "${"] do
     {%{state | stack: [:brace | stack], prev: ?{}, 2}

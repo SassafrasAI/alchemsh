@@ -307,6 +307,10 @@ defmodule Alchemsh.Expand do
     end
   end
 
+  defp quoted_piece({:proc_sub, cmd}, ctx) do
+    {:ok, "<(" <> cmd <> ")", ctx}
+  end
+
   defp expand_raw(text, ctx) do
     case tokenize(text) do
       {:ok, tokens} -> reduce_raw(tokens, ctx, [], [], false)
@@ -335,6 +339,16 @@ defmodule Alchemsh.Expand do
       {:ok, values, ctx} ->
         {done, io, glob} = split_into(done, io, glob, values)
         reduce_raw(rest, ctx, done, io, glob)
+
+      {:error, _, _} = err ->
+        err
+    end
+  end
+
+  defp reduce_raw([{:proc_sub, cmd} | rest], ctx, done, io, glob) do
+    case process_sub(cmd, ctx) do
+      {:ok, path, ctx} ->
+        reduce_raw(rest, ctx, done, [path | io], glob)
 
       {:error, _, _} = err ->
         err
@@ -381,6 +395,35 @@ defmodule Alchemsh.Expand do
       nil -> ""
       value -> Alchemsh.Context.export_string(name, value)
     end
+  end
+
+  defp process_sub(cmd, ctx) do
+    case Alchemsh.Engine.eval(cmd, ctx, mode: :capture, record: false, nested: true) do
+      {:shell, %Alchemsh.Result{status: status, out: out}, ctx} ->
+        path = write_proc_sub(out || "")
+        {:ok, path, %{ctx | last_status: status}}
+
+      {:elixir, value, ctx} ->
+        text = if is_binary(value), do: value, else: stringify(value) <> "\n"
+        path = write_proc_sub(text)
+        {:ok, path, ctx}
+
+      {:empty, ctx} ->
+        {:ok, write_proc_sub(""), ctx}
+
+      {:error, msg, ctx} ->
+        {:error, msg, ctx}
+
+      other ->
+        {:error, "bad process substitution: #{inspect(elem(other, 0))}", ctx}
+    end
+  end
+
+  defp write_proc_sub(content) do
+    path = Path.join(System.tmp_dir!(), "alchemsh-psub-#{System.unique_integer([:positive])}")
+    File.write!(path, content)
+    Process.put(:alchemsh_proc_sub_files, [path | Process.get(:alchemsh_proc_sub_files, [])])
+    path
   end
 
   defp capture(cmd, ctx) do
@@ -513,6 +556,13 @@ defmodule Alchemsh.Expand do
     end
   end
 
+  defp scan(<<"<(", rest::binary>>, acc) do
+    case take_group(rest, ?(, ?)) do
+      {:ok, body, rest} -> scan(rest, [{:proc_sub, body} | acc])
+      {:error, msg} -> {:error, msg}
+    end
+  end
+
   defp scan(bin, acc) do
     {text, rest} = take_plain(bin, [])
     scan(rest, [{:text, text} | acc])
@@ -555,7 +605,7 @@ defmodule Alchemsh.Expand do
       bin == "" ->
         {IO.iodata_to_binary(Enum.reverse(acc)), ""}
 
-      String.starts_with?(bin, ["\\", "$?", "$(", "${", "$", "\#{", "@{"]) ->
+      String.starts_with?(bin, ["\\", "$?", "$(", "${", "$", "\#{", "@{", "<("]) ->
         {IO.iodata_to_binary(Enum.reverse(acc)), bin}
 
       true ->

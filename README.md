@@ -161,8 +161,18 @@ cat report.csv |> csv() |> tally("status") |> show()
 # JSONL event logs -> count errors by endpoint
 cat events.jsonl |> jsonl() |> where("level", "error") |> tally("path") |> show()
 
-# Need custom parsing for irregular text? Drop into regex_table/2 + Enum anytime
-ps aux |> regex_table(~r/^(?<user>\S+)\s+(?<pid>\d+)/) |> tally("user") |> show()
+# Auto-format open() / save() (JSON, JSONL, CSV, TSV, TOML, KV) + clipboard
+cfg = open("Cargo.toml")
+open("/etc/os-release") |> pick(["ID", "NAME"]) |> to_json() |> clip()
+paste() |> from_json() |> show()
+
+# Source POSIX/Bash scripts & activate Python .venv directly into your live session
+source-sh ~/.cargo/env
+source_sh(".venv/bin/activate")
+set auto_venv on
+
+# Process substitution <(cmd)
+diff <(sort a.txt) <(sort b.txt)
 ```
 
 ### 2. Filesystem Pipelines, Lazy Streams, and Binary Inspection
@@ -336,14 +346,15 @@ Leaving the directory automatically unsets/restores all env vars and aliases add
 
 ## Interactive Shell Polish
 
-- **Starship prompt support:** Automatically integrates with `starship` on `PATH` using raw ANSI (`STARSHIP_SHELL=ion`), accurate ANSI-stripped cursor math, and full context flags (`--status`, `--cmd-duration`, `--jobs`, `--terminal-width`, `--path`, `--keymap`, `--continuation`). Toggle anytime with `set starship on|off|auto`, `Alchemsh.config(starship: false)`, or `ALCHEMSH_STARSHIP=0`.
-- **Live syntax highlighting:** Valid shell commands (green), unknown commands (red), flags/splices (cyan), strings (yellow), pipes/redirects/Elixir keywords (magenta), and Elixir modules (blue).
-- **Fish-style autosuggestions:** Faint inline history suffix (`Right`/`End` accepts full line, `Ctrl-Right`/`Alt-F` accepts one word).
-- **Fuzzy pickers:** `Ctrl-R` opens an 8-row fuzzy history picker (`Ctrl-O` toggles current-directory filter, `Tab`/`Right` loads for editing, `Enter` executes); `Alt-C` opens a fuzzy directory jumper over frecent + local subdirectories.
-- **Interactive Tab completion menu:** Press `Tab` to complete and open an inline highlighted menu across `$PATH`, `git` subcommands/branches/tags, `mix` tasks, `ssh` hosts, `cd` dirs, `kill` PIDs, `$VAR`, cached `--help` flags, Elixir modules/functions (`String.up<Tab>`), and bound map/struct keys (`os.<Tab>`).
-- **Optional Vi editing mode:** `set vi_mode on` or `Alchemsh.config(vi_mode: true)` enables `[N]` normal mode (`h/j/k/l`, `w/b`, `0/$`, `i/a/I/A`, `x`, `D`, `C`, `dd`, `dw`, `cw`, `cc`) with 40ms bare-`Esc` detection.
+- **Terminal shell integration (`OSC 7`, `OSC 133`, `OSC 0`):** Reports working directory (`OSC 7`, so new splits/tabs in Ghostty, Kitty, WezTerm, and Foot inherit `cwd`), semantic prompt/command/exit markers (`OSC 133;A/B/C/D`), and dynamic window/tab titles (`OSC 0`). Toggle with `set shell_integration on|off`.
+- **Starship, right prompt, and transient prompt:** Automatically integrates with `starship` on `PATH` (`STARSHIP_SHELL=ion`, accurate ANSI-stripped cursor math, full context flags), includes a built-in right prompt (`RPROMPT` showing non-zero exit + command duration, customizable via `Alchemsh.rprompt/1`), and optional `set transient_prompt on` to collapse submitted multiline prompts to `> `.
+- **Live syntax highlighting and autosuggestions:** Valid shell commands (green), unknown commands (red), flags/splices (cyan), strings (yellow), pipes/redirects/Elixir keywords (magenta), Elixir modules (blue), faint inline history suffix (`Right`/`End` full, `Ctrl-Right`/`Alt-F` one word), and prefix history search on `Up`/`Down`.
+- **Fuzzy pickers & live cross-terminal history:** `Ctrl-R` fuzzy history picker with Fish 4.0 `*` wildcard globbing (`git*HEAD`), `Ctrl-O` cwd filter, `Ctrl-S` ok-status filter, and incremental cross-terminal `history.jsonl` sync; `Ctrl-T` fuzzy file inserter; `Alt-C` fuzzy directory jumper.
+- **Full line-editor staples & custom keybindings:** `Ctrl-X Ctrl-E` / `Alt-E` edit current buffer in `$EDITOR`, `Alt-.` insert/cycle last argument, `Ctrl-Y` kill-ring yank, `Ctrl-_` undo, optional Vi mode (`set vi_mode on`), and user keybindings via `bind` / `Alchemsh.bind/2`.
+- **Interactive Tab completion + external completer bridge:** Built-in completers (`git`, `mix`, `ssh`, `cd`, `kill`, `$VAR`, `--help` flags, Elixir modules/functions, bound map keys) plus automatic `carapace` and `fish` external completer bridging (`set external_completer auto|carapace|fish|off`) for 600+ CLIs.
+- **Typo suggestions & hooks:** Damerau-Levenshtein "did you mean" hints on unknown commands (`gti` -> `did you mean: git?`) plus `Alchemsh.on_not_found/1` hook.
 - **Interruptible everything:** `Ctrl-C` kills foreground Unix pipelines via process groups AND kills runaway Elixir expressions (`Stream.cycle([1]) |> Enum.count()`) via an isolated worker + `SIGINT` watch while preserving your prior session state.
-- **Full shell staples:** Native C multi-stage `pipe()`/`dup2()` pipelines + fd redirects (`<`, `>`, `>>`, `2>`, `2>>`, `&>`, `&>>`, `2>&1`, `>&2`), heredocs (`<<EOF`, `<<'EOF'`, `<<-EOF`), here-strings (`<<<`), brace expansion (`{a,b}`, `{01..05}`), globstar (`**`), `${VAR:-default}`/`${#VAR}`, `pushd`/`popd`/`dirs`/`z`, inline `abbr`/`unabbr`, and `!!`/`!$`/`!*`/`^old^new` history designators.
+- **Full shell staples:** Native C multi-stage `pipe()`/`dup2()` pipelines + fd redirects (`<`, `>`, `>>`, `2>`, `2>>`, `&>`, `&>>`, `2>&1`, `>&2`), process substitution `<(cmd)`, heredocs (`<<EOF`, `<<'EOF'`, `<<-EOF`), here-strings (`<<<`), brace expansion (`{a,b}`, `{01..05}`), globstar (`**`), `${VAR:-default}`/`${#VAR}`, `pushd`/`popd`/`dirs`/`z`, `source-sh`, inline `abbr`/`unabbr`, and `!!`/`!$`/`!*`/`^old^new` history designators.
 
 ---
 
@@ -362,6 +373,11 @@ Example `~/.config/alchemsh/init.exs`:
 Alchemsh.config(
   auto_cd: true,
   starship: :auto,
+  shell_integration: true,
+  transient_prompt: false,
+  rprompt: true,
+  external_completer: :auto,
+  auto_venv: false,
   highlight: true,
   autosuggest: true,
   git_dirty: true,
@@ -371,6 +387,7 @@ Alchemsh.config(
 Alchemsh.abbr("gs", "git status")
 Alchemsh.abbr("gd", "git diff")
 Alchemsh.alias("ll", "ls -la")
+Alchemsh.bind("alt-g", "git status")
 
 Alchemsh.on_chdir(fn ctx, _old -> ctx end)
 ```
@@ -405,7 +422,7 @@ See [AGENTS.md](AGENTS.md) for engineering laws and module layout.
 
 ```sh
 make build      # compile priv/alchemsh_exec + MIX_ENV=prod escript (0 warnings)
-make test       # mix test --warnings-as-errors (103 ExUnit tests)
+make test       # mix test --warnings-as-errors (164 ExUnit tests)
 make pty-test   # live PTY end-to-end suite (raw keys, CSI-u, paste, SIGWINCH, Ctrl-C/Z, Starship)
 ```
 

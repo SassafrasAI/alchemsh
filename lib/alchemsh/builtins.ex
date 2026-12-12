@@ -5,6 +5,8 @@ defmodule Alchemsh.Builtins do
   alias Alchemsh.Result
   alias Alchemsh.Which
 
+  def names, do: Which.builtins()
+
   def dispatch(name, args, ctx, opts \\ [])
 
   def dispatch("cd", args, ctx, _opts), do: cd(args, ctx)
@@ -19,6 +21,9 @@ defmodule Alchemsh.Builtins do
   def dispatch("unalias", args, ctx, _opts), do: unalias(args, ctx)
   def dispatch("abbr", args, ctx, _opts), do: abbr_cmd(args, ctx)
   def dispatch("unabbr", args, ctx, _opts), do: unabbr_cmd(args, ctx)
+  def dispatch("bind", args, ctx, _opts), do: bind_cmd(args, ctx)
+  def dispatch("unbind", args, ctx, _opts), do: unbind_cmd(args, ctx)
+  def dispatch("source-sh", args, ctx, _opts), do: source_sh_cmd(args, ctx)
   def dispatch("trust", args, ctx, _opts), do: trust_cmd(args, ctx)
   def dispatch("allow", args, ctx, _opts), do: trust_cmd(args, ctx)
   def dispatch("untrust", args, ctx, _opts), do: untrust_cmd(args, ctx)
@@ -56,6 +61,7 @@ defmodule Alchemsh.Builtins do
         ctx = %{ctx | cwd: target, oldpwd: old}
         ctx = ctx |> Context.put_env("PWD", target) |> Context.put_env("OLDPWD", old)
         ctx = run_chdir_hooks(ctx, old)
+        ctx = if Map.get(ctx.config, :auto_venv, false), do: Alchemsh.Foreign.venv_chdir_hook(ctx, old), else: ctx
         ctx = Alchemsh.AutoEnv.sync(ctx)
         {:ok, %Result{status: 0, out: ""}, ctx}
 
@@ -390,7 +396,12 @@ defmodule Alchemsh.Builtins do
       "starship #{format_starship(Map.get(ctx.config, :starship, :auto))}",
       "vi_mode #{on_off(Map.get(ctx.config, :vi_mode, false))}",
       "highlight #{on_off(Map.get(ctx.config, :highlight, true))}",
-      "autosuggest #{on_off(Map.get(ctx.config, :autosuggest, true))}"
+      "autosuggest #{on_off(Map.get(ctx.config, :autosuggest, true))}",
+      "shell_integration #{on_off(Map.get(ctx.config, :shell_integration, true))}",
+      "transient_prompt #{on_off(Map.get(ctx.config, :transient_prompt, false))}",
+      "rprompt #{on_off(Map.get(ctx.config, :rprompt, true))}",
+      "external_completer #{format_ext_completer(Map.get(ctx.config, :external_completer, :auto))}",
+      "auto_venv #{on_off(Map.get(ctx.config, :auto_venv, false))}"
     ]
 
     ok(Enum.join(lines, "\n") <> "\n", ctx)
@@ -405,8 +416,20 @@ defmodule Alchemsh.Builtins do
     {:ok, %Result{}, %{ctx | config: Map.put(ctx.config, :starship, enabled)}}
   end
 
+  defp set_cmd(["external_completer", mode], ctx) when mode in ~w(auto carapace fish off false) do
+    val =
+      case mode do
+        "auto" -> :auto
+        "carapace" -> :carapace
+        "fish" -> :fish
+        _ -> false
+      end
+
+    {:ok, %Result{}, %{ctx | config: Map.put(ctx.config, :external_completer, val)}}
+  end
+
   defp set_cmd([key, flag], ctx)
-       when key in ~w(auto_cd vi_mode highlight autosuggest git_dirty) and
+       when key in ~w(auto_cd vi_mode highlight autosuggest git_dirty shell_integration transient_prompt rprompt auto_venv) and
               flag in ~w(on off true false) do
     enabled = flag in ~w(on true)
     {:ok, %Result{}, %{ctx | config: Map.put(ctx.config, String.to_atom(key), enabled)}}
@@ -416,9 +439,64 @@ defmodule Alchemsh.Builtins do
     {:ok,
      %Result{
        status: 1,
-       out: "set: usage: set auto_cd|starship|vi_mode|highlight|autosuggest on|off|auto\n"
+       out:
+         "set: usage: set auto_cd|starship|vi_mode|highlight|autosuggest|shell_integration|transient_prompt|rprompt|external_completer|auto_venv on|off|auto\n"
      }, ctx}
   end
+
+  defp bind_cmd([], ctx) do
+    out =
+      (ctx.keybindings || %{})
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {k, v} -> "bind #{k} #{format_binding(v)}" end)
+
+    ok(newline(out), ctx)
+  end
+
+  defp bind_cmd([spec], ctx) do
+    norm = Alchemsh.Keys.normalize_spec(spec)
+
+    case Map.fetch(ctx.keybindings || %{}, norm) do
+      {:ok, val} -> ok("bind #{norm} #{format_binding(val)}\n", ctx)
+      :error -> {:ok, %Result{status: 1, out: "bind: #{norm}: not bound\n"}, ctx}
+    end
+  end
+
+  defp bind_cmd([spec | rest], ctx) do
+    norm = Alchemsh.Keys.normalize_spec(spec)
+    cmd = Enum.join(rest, " ")
+    {:ok, %Result{}, %{ctx | keybindings: Map.put(ctx.keybindings || %{}, norm, cmd)}}
+  end
+
+  defp unbind_cmd([], ctx) do
+    {:ok, %Result{status: 1, out: "unbind: missing key spec\n"}, ctx}
+  end
+
+  defp unbind_cmd(args, ctx) do
+    keys = Enum.map(args, &Alchemsh.Keys.normalize_spec/1)
+    {:ok, %Result{}, %{ctx | keybindings: Map.drop(ctx.keybindings || %{}, keys)}}
+  end
+
+  defp source_sh_cmd([], ctx) do
+    {:ok, %Result{status: 1, out: "source-sh: missing file\n"}, ctx}
+  end
+
+  defp source_sh_cmd([file | args], ctx) do
+    case Alchemsh.Foreign.source_sh(file, args: args, ctx: ctx, apply: true) do
+      {:ok, %{ctx: next_ctx}} -> {:ok, %Result{status: 0, out: ""}, next_ctx}
+      {:error, msg} -> {:ok, %Result{status: 1, out: "source-sh: #{msg}\n"}, ctx}
+    end
+  end
+
+  defp format_binding(v) when is_binary(v), do: v
+  defp format_binding(v) when is_atom(v), do: ":#{v}"
+  defp format_binding(v) when is_function(v), do: "<function>"
+  defp format_binding(v), do: inspect(v)
+
+  defp format_ext_completer(:auto), do: "auto"
+  defp format_ext_completer(:carapace), do: "carapace"
+  defp format_ext_completer(:fish), do: "fish"
+  defp format_ext_completer(_), do: "off"
 
   defp on_off(true), do: "on"
   defp on_off(_), do: "off"
@@ -456,14 +534,16 @@ defmodule Alchemsh.Builtins do
     """
     alchemsh builtins:
       cd pwd pushd popd dirs z export unset alias unalias abbr unabbr
-      trust untrust allow deny
+      bind unbind source-sh trust untrust allow deny
       jobs fg bg disown exit quit
       which type source history help set command
       true false
 
     Elixir runs as Elixir. Programs, pipes, and redirects run as a shell.
     $(cmd) and ~o(cmd) capture stdout. $[cmd] and ~x(cmd) run in the foreground.
-    Helpers: lines/1, from_json/1, to_json/1, table/1, show/1, glob/1, stat/0, stat/1,
+    Helpers: lines/1, from_json/1, to_json/1, from_toml/1, to_toml/1, to_csv/1,
+             open/1, save/2, clip/1, paste/0, source_sh/1, env_from/1,
+             activate_venv/0, deactivate_venv/0, table/1, show/1, glob/1, stat/0, stat/1,
              cols/1, where/2, where/3, pick/2, pluck/2, top/2, top/3, bottom/2, bottom/3, tally/1, tally/2,
              v/0, last_result/0, ssh_run/2, ssh_stream/2, ssh_map/2, supervise/2, logs/1, services/0,
              on_change/2, attach/1, rpc/4, node_info/0, pmap/2, retry/2,

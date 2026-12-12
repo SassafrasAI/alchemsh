@@ -19,11 +19,14 @@ defmodule Alchemsh.Context do
             dir_stack: [],
             history: [],
             history_meta: [],
+            history_offset: 0,
             jobs: [],
             next_job: 1,
             autoenv: nil,
             prompt_fn: nil,
-            hooks: %{precmd: [], postcmd: [], chdir: []},
+            rprompt_fn: nil,
+            keybindings: %{},
+            hooks: %{precmd: [], postcmd: [], chdir: [], not_found: []},
             config: %{
               auto_cd: true,
               raise_on_error: true,
@@ -31,7 +34,12 @@ defmodule Alchemsh.Context do
               autosuggest: true,
               git_dirty: true,
               vi_mode: false,
-              starship: :auto
+              starship: :auto,
+              shell_integration: true,
+              transient_prompt: false,
+              rprompt: true,
+              external_completer: :auto,
+              auto_venv: false
             }
 
   @type t :: %__MODULE__{}

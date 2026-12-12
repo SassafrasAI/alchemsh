@@ -46,10 +46,13 @@ defmodule Alchemsh.Keys do
   def decode(<<"\e\r\n", rest::binary>>), do: {:ok, :newline, rest}
   def decode(<<"\e\r", rest::binary>>), do: {:ok, :newline, rest}
   def decode(<<"\e\n", rest::binary>>), do: {:ok, :newline, rest}
+  def decode(<<"\e.", rest::binary>>), do: {:ok, :last_arg, rest}
   def decode(<<"\eb", rest::binary>>), do: {:ok, :word_left, rest}
   def decode(<<"\eB", rest::binary>>), do: {:ok, :word_left, rest}
   def decode(<<"\ec", rest::binary>>), do: {:ok, :dir_picker, rest}
   def decode(<<"\eC", rest::binary>>), do: {:ok, :dir_picker, rest}
+  def decode(<<"\ee", rest::binary>>), do: {:ok, :edit_external, rest}
+  def decode(<<"\eE", rest::binary>>), do: {:ok, :edit_external, rest}
   def decode(<<"\ef", rest::binary>>), do: {:ok, :word_right, rest}
   def decode(<<"\eF", rest::binary>>), do: {:ok, :word_right, rest}
   def decode(<<"\ed", rest::binary>>), do: {:ok, :kill_word_forward, rest}
@@ -57,6 +60,10 @@ defmodule Alchemsh.Keys do
   def decode(<<"\e", 127, rest::binary>>), do: {:ok, :kill_word, rest}
   def decode(<<"\e", 8, rest::binary>>), do: {:ok, :kill_word, rest}
   def decode(<<"\e\e", rest::binary>>), do: {:ok, :escape, rest}
+  def decode(<<"\e", ch, rest::binary>>) when ch >= ?a and ch <= ?z,
+    do: {:ok, {:key, "alt-" <> <<ch>>}, rest}
+  def decode(<<"\e", ch, rest::binary>>) when ch >= ?A and ch <= ?Z,
+    do: {:ok, {:key, "alt-" <> <<ch + 32>>}, rest}
   def decode(<<"\e", _ch, rest::binary>>), do: {:ok, :ignore, rest}
 
   # Control keys
@@ -75,10 +82,17 @@ defmodule Alchemsh.Keys do
   def decode(<<15, rest::binary>>), do: {:ok, :toggle_filter, rest}
   def decode(<<16, rest::binary>>), do: {:ok, :up, rest}
   def decode(<<18, rest::binary>>), do: {:ok, :search, rest}
-  def decode(<<20, rest::binary>>), do: {:ok, :transpose, rest}
+  def decode(<<19, rest::binary>>), do: {:ok, :toggle_status_filter, rest}
+  def decode(<<20, rest::binary>>), do: {:ok, :file_picker, rest}
   def decode(<<21, rest::binary>>), do: {:ok, :kill_start, rest}
   def decode(<<23, rest::binary>>), do: {:ok, :kill_word, rest}
+  def decode(<<24, 5, rest::binary>>), do: {:ok, :edit_external, rest}
+  def decode(<<24, rest::binary>>), do: {:ok, :ctrl_x, rest}
+  def decode(<<25, rest::binary>>), do: {:ok, :yank, rest}
+  def decode(<<31, rest::binary>>), do: {:ok, :undo, rest}
   def decode(<<127, rest::binary>>), do: {:ok, :backspace, rest}
+  def decode(<<ch, rest::binary>>) when ch >= 1 and ch <= 26,
+    do: {:ok, {:key, "ctrl-" <> <<ch + ?a - 1>>}, rest}
 
   # Printable UTF-8 characters
   def decode(<<ch::utf8, rest::binary>>) when ch >= 32,
@@ -223,16 +237,69 @@ defmodule Alchemsh.Keys do
   defp map_ctrl_code(c) when c in [?o, ?O], do: :toggle_filter
   defp map_ctrl_code(c) when c in [?p, ?P], do: :up
   defp map_ctrl_code(c) when c in [?r, ?R], do: :search
-  defp map_ctrl_code(c) when c in [?t, ?T], do: :transpose
+  defp map_ctrl_code(c) when c in [?s, ?S], do: :toggle_status_filter
+  defp map_ctrl_code(c) when c in [?t, ?T], do: :file_picker
   defp map_ctrl_code(c) when c in [?u, ?U], do: :kill_start
   defp map_ctrl_code(c) when c in [?w, ?W], do: :kill_word
+  defp map_ctrl_code(c) when c in [?x, ?X], do: :ctrl_x
+  defp map_ctrl_code(c) when c in [?y, ?Y], do: :yank
+  defp map_ctrl_code(?_), do: :undo
+  defp map_ctrl_code(c) when c >= ?a and c <= ?z, do: {:key, "ctrl-" <> <<c>>}
+  defp map_ctrl_code(c) when c >= ?A and c <= ?Z, do: {:key, "ctrl-" <> <<c + 32>>}
   defp map_ctrl_code(_), do: :ignore
 
+  defp map_alt_code(?.), do: :last_arg
   defp map_alt_code(c) when c in [?b, ?B], do: :word_left
   defp map_alt_code(c) when c in [?c, ?C], do: :dir_picker
+  defp map_alt_code(c) when c in [?e, ?E], do: :edit_external
   defp map_alt_code(c) when c in [?f, ?F], do: :word_right
   defp map_alt_code(c) when c in [?d, ?D], do: :kill_word_forward
   defp map_alt_code(c) when c in [8, 127], do: :kill_word
   defp map_alt_code(13), do: :newline
+  defp map_alt_code(c) when c >= ?a and c <= ?z, do: {:key, "alt-" <> <<c>>}
+  defp map_alt_code(c) when c >= ?A and c <= ?Z, do: {:key, "alt-" <> <<c + 32>>}
   defp map_alt_code(_), do: :ignore
+
+  @doc """
+  Normalize a human-readable key spec (e.g. `"Ctrl-G"`, `"alt-p"`, `"C-x C-e"`)
+  to a canonical lowercase form used by `Alchemsh.bind/2`.
+  """
+  def normalize_spec(spec) when is_binary(spec) do
+    spec
+    |> String.trim()
+    |> String.downcase()
+    |> String.split(~r/\s+/, trim: true)
+    |> Enum.map_join(" ", fn part ->
+      part
+      |> String.replace(~r/^c-/, "ctrl-")
+      |> String.replace(~r/^m-/, "alt-")
+    end)
+  end
+
+  @doc """
+  Map a decoded action atom back to its canonical key spec string so user
+  `Alchemsh.bind/2` overrides can intercept built-in keys too.
+  """
+  def action_to_spec({:key, spec}), do: spec
+  def action_to_spec(:home), do: "ctrl-a"
+  def action_to_spec(:left), do: "ctrl-b"
+  def action_to_spec(:end), do: "ctrl-e"
+  def action_to_spec(:right), do: "ctrl-f"
+  def action_to_spec(:cancel), do: "ctrl-g"
+  def action_to_spec(:kill_end), do: "ctrl-k"
+  def action_to_spec(:clear), do: "ctrl-l"
+  def action_to_spec(:down), do: "ctrl-n"
+  def action_to_spec(:toggle_filter), do: "ctrl-o"
+  def action_to_spec(:up), do: "ctrl-p"
+  def action_to_spec(:search), do: "ctrl-r"
+  def action_to_spec(:toggle_status_filter), do: "ctrl-s"
+  def action_to_spec(:file_picker), do: "ctrl-t"
+  def action_to_spec(:kill_start), do: "ctrl-u"
+  def action_to_spec(:kill_word), do: "ctrl-w"
+  def action_to_spec(:yank), do: "ctrl-y"
+  def action_to_spec(:undo), do: "ctrl-_"
+  def action_to_spec(:dir_picker), do: "alt-c"
+  def action_to_spec(:edit_external), do: "alt-e"
+  def action_to_spec(:last_arg), do: "alt-."
+  def action_to_spec(_), do: nil
 end

@@ -148,6 +148,44 @@ defmodule Alchemsh do
   end
 
   @doc """
+  Register a custom right-prompt function `fn ctx -> string end` (or `nil` to clear).
+  """
+  def rprompt(fun) when is_function(fun, 1) do
+    ctx = current()
+    commit(%{ctx | rprompt_fn: fun})
+    :ok
+  end
+
+  def rprompt(nil) do
+    ctx = current()
+    commit(%{ctx | rprompt_fn: nil})
+    :ok
+  end
+
+  @doc """
+  Bind a human-readable key spec (e.g. `"alt-g"`, `"ctrl-x ctrl-g"`, `"alt-t"`)
+  to an editor action atom, a shell command string, a 1-arity buffer transform
+  `fn buffer -> new_buffer end`, or a 2-arity widget `fn buffer, ctx -> ... end`.
+  """
+  def bind(spec, target)
+      when is_binary(spec) and
+             (is_atom(target) or is_binary(target) or is_function(target, 1) or
+                is_function(target, 2)) do
+    norm = Alchemsh.Keys.normalize_spec(spec)
+    ctx = current()
+    commit(%{ctx | keybindings: Map.put(ctx.keybindings || %{}, norm, target)})
+    :ok
+  end
+
+  @doc "Remove a custom keybinding."
+  def unbind(spec) when is_binary(spec) do
+    norm = Alchemsh.Keys.normalize_spec(spec)
+    ctx = current()
+    commit(%{ctx | keybindings: Map.delete(ctx.keybindings || %{}, norm)})
+    :ok
+  end
+
+  @doc """
   Update shell configuration options (`auto_cd`, `raise_on_error`, `highlight`,
   `autosuggest`, `git_dirty`).
   """
@@ -161,6 +199,7 @@ defmodule Alchemsh do
   def on_precmd(fun) when is_function(fun, 1), do: add_hook(:precmd, fun)
   def on_postcmd(fun) when is_function(fun, 4), do: add_hook(:postcmd, fun)
   def on_chdir(fun) when is_function(fun, 2), do: add_hook(:chdir, fun)
+  def on_not_found(fun) when is_function(fun, 2), do: add_hook(:not_found, fun)
 
   def abbr(name, expansion) when is_binary(name) and is_binary(expansion) do
     ctx = current()

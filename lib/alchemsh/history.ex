@@ -43,9 +43,89 @@ defmodule Alchemsh.History do
     File.mkdir_p(Path.dirname(p))
     encoded = JSON.encode!(entry) |> IO.iodata_to_binary()
     File.write(p, encoded <> "\n", [:append])
-    ctx
+    offset = file_size(p)
+    %{ctx | history_offset: offset}
   rescue
     _ -> ctx
+  end
+
+  @doc """
+  Incrementally merge history entries written to `history.jsonl` by other live
+  alchemsh sessions since `ctx.history_offset`.
+  """
+  def sync(ctx) do
+    file = path(ctx)
+
+    case File.stat(file) do
+      {:ok, %File.Stat{size: size}} when size > ctx.history_offset ->
+        read_delta(ctx, file, ctx.history_offset, size)
+
+      {:ok, %File.Stat{size: size}} when size < ctx.history_offset ->
+        load_jsonl(ctx, file)
+
+      _ ->
+        ctx
+    end
+  rescue
+    _ -> ctx
+  end
+
+  defp read_delta(ctx, file, offset, size) do
+    case :file.open(String.to_charlist(file), [:read, :binary, :raw]) do
+      {:ok, dev} ->
+        try do
+          case :file.pread(dev, offset, size - offset) do
+            {:ok, chunk} ->
+              new_metas =
+                chunk
+                |> String.split("\n")
+                |> Enum.reject(&(&1 == ""))
+                |> Enum.flat_map(fn raw ->
+                  case decode_line(raw) do
+                    {:ok, %{"cmd" => cmd} = map} when is_binary(cmd) -> [map]
+                    _ -> []
+                  end
+                end)
+
+              merge_delta(ctx, new_metas, size)
+
+            _ ->
+              %{ctx | history_offset: size}
+          end
+        after
+          :file.close(dev)
+        end
+
+      _ ->
+        ctx
+    end
+  end
+
+  defp merge_delta(ctx, [], size), do: %{ctx | history_offset: size}
+
+  defp merge_delta(ctx, new_metas, size) do
+    existing_last = List.last(ctx.history_meta)
+
+    fresh =
+      case new_metas do
+        [first | rest] when first == existing_last -> rest
+        other -> other
+      end
+
+    if fresh == [] do
+      %{ctx | history_offset: size}
+    else
+      metas = (ctx.history_meta ++ fresh) |> Enum.take(-@max_entries)
+      cmds = (ctx.history ++ Enum.map(fresh, & &1["cmd"])) |> Enum.take(-@max_entries)
+      %{ctx | history: cmds, history_meta: metas, history_offset: size}
+    end
+  end
+
+  defp file_size(file) do
+    case File.stat(file) do
+      {:ok, %File.Stat{size: size}} -> size
+      _ -> 0
+    end
   end
 
   @doc """
@@ -98,7 +178,7 @@ defmodule Alchemsh.History do
           end)
 
         cmds = Enum.map(metas, & &1["cmd"])
-        %{ctx | history: cmds, history_meta: metas}
+        %{ctx | history: cmds, history_meta: metas, history_offset: byte_size(text)}
 
       _ ->
         ctx

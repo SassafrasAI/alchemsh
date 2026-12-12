@@ -60,9 +60,24 @@ defmodule Alchemsh.Helpers do
   def hexdump(data, opts \\ []), do: Alchemsh.Parsers.hexdump(data, opts)
   def jsonl(input), do: Alchemsh.Parsers.jsonl(input)
   def csv(input, opts \\ []), do: Alchemsh.Parsers.csv(input, opts)
+  def to_csv(rows, opts \\ []), do: Alchemsh.IOFormats.to_csv(rows, opts)
+  def from_toml(input), do: Alchemsh.IOFormats.parse_toml(input)
+  def to_toml(map), do: Alchemsh.IOFormats.encode_toml(map)
   def kv(input, opts \\ []), do: Alchemsh.Parsers.kv(input, opts)
   def regex_table(input, regex), do: Alchemsh.Parsers.regex_table(input, regex)
   def cols(input, opts \\ []), do: Alchemsh.Parsers.cols(input, opts)
+
+  # Auto-format file I/O and system clipboard
+  def open(path, opts \\ []), do: Alchemsh.IOFormats.open(path, opts)
+  def save(data, path, opts \\ []), do: Alchemsh.IOFormats.save(data, path, opts)
+  def clip(data, opts \\ []), do: Alchemsh.IOFormats.clip(data, opts)
+  def paste(opts \\ []), do: Alchemsh.IOFormats.paste(opts)
+
+  # Foreign POSIX shell sourcing and virtualenv activation
+  def source_sh(path, opts \\ []), do: Alchemsh.Foreign.source_sh(path, opts)
+  def env_from(command, opts \\ []), do: Alchemsh.Foreign.env_from(command, opts)
+  def activate_venv(dir \\ nil, opts \\ []), do: Alchemsh.Foreign.activate_venv(dir, opts)
+  def deactivate_venv(opts \\ []), do: Alchemsh.Foreign.deactivate_venv(opts)
 
   # Terse shell-data pipeline helpers
 
