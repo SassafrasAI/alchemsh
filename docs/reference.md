@@ -497,7 +497,7 @@ All 31 builtin names registered in `Alchemsh.Which.builtins/0` and handled by
 | `source-sh` | `source-sh file [args...]` | Source a POSIX/Bash shell script in a subshell, diff its `env -0` and `pwd`, and apply exported variables, `$PATH` updates, unsets, and `cd` directly into the live `alchemsh` session. | `source-sh .venv/bin/activate` |
 | `bind` | `bind [key [command...]]` | List custom keybindings (no args), inspect one key, or bind a key spec (`alt-g`, `ctrl-x ctrl-g`, `c-j`) to a shell command. For Elixir widget functions use `Alchemsh.bind/2`. | `bind alt-g git status` |
 | `unbind` | `unbind key...` | Remove one or more custom keybindings. | `unbind alt-g` |
-| `help` | `help` | Print concise summary of builtins, splice syntax, and auto-imported helpers. | `help` |
+| `help` | `help [topic]` | Show categorized overview (no args) or detailed usage, options, examples, and related commands for any builtin, helper, or concept (with typo suggestions and `help <Tab>` completion). Also callable from Elixir as `help(:memo)` / `help("memo")`. | `help`, `help memo`, `help cols` |
 | `exit` | `exit [code]` | Exit the shell with integer `code` (default `ctx.last_status \|\| 0`). Non-numeric arg prints error and returns status `2`. | `exit`, `exit 0` |
 | `quit` | `quit [code]` | Exact synonym for `exit`. | `quit` |
 | `true` | `true` | Return status `0` with no output. (Bare `true` classifies as Elixir atom; use `command true`, `true --help`, or `true && ...` for builtin.) | `true && echo ok` |

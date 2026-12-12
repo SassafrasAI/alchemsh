@@ -5,6 +5,9 @@ defmodule Alchemsh.Helpers do
 
   alias Alchemsh.Result
 
+  @doc "Display interactive alchemsh help overview or detailed usage/examples for `topic`."
+  def help(topic \\ nil), do: topic |> Alchemsh.Help.topic() |> show()
+
   @doc "Return the last evaluated Elixir value."
   def v, do: Alchemsh.current().last_value
 
@@ -21,62 +24,108 @@ defmodule Alchemsh.Helpers do
   def ssh_map(hosts, command, opts \\ []), do: Alchemsh.SSH.map(hosts, command, opts)
 
   # OTP supervised services & file watchers
+  @doc "Start a background command under alchemsh's OTP DynamicSupervisor with crash restarts and ring-buffered logs."
   def supervise(name, command, opts \\ []), do: Alchemsh.Services.start(name, command, opts)
+  @doc "Stop and remove an OTP-supervised service (cleanly terminating descendant OS processes)."
   def stop_service(name), do: Alchemsh.Services.stop(name)
+  @doc "Restart an OTP-supervised service and reset its restart counter."
   def restart_service(name), do: Alchemsh.Services.restart(name)
+  @doc "Read buffered stdout+stderr lines for a supervised service or watcher (opts: `tail: 50 | :all`)."
   def logs(name, opts \\ []), do: Alchemsh.Services.logs(name, opts)
+  @doc "List all OTP-supervised services as maps ready for `show/1`."
   def services, do: Alchemsh.Services.list()
 
+  @doc "Watch files matching `glob` and run a shell command or 0-/1-arity Elixir function on change."
   def on_change(a, b), do: Alchemsh.Services.on_change(a, b)
+  @doc "Watch files matching `glob` with options or explicit watcher name."
   def on_change(a, b, c), do: Alchemsh.Services.on_change(a, b, c)
+  @doc "Watch files matching `glob` with explicit name, action, and options (`interval_ms:`, `max_logs:`, `cwd:`, `env:`)."
   def on_change(a, b, c, d), do: Alchemsh.Services.on_change(a, b, c, d)
+  @doc "Stop and remove an active OTP file watcher."
   def stop_watcher(name), do: Alchemsh.Services.stop_watcher(name)
+  @doc "List active OTP file watchers as maps ready for `show/1`."
   def watchers, do: Alchemsh.Services.watchers()
 
   # Distributed BEAM clustering & RPC
+  @doc "Connect this shell to a live distributed Erlang/Elixir node (opts: `cookie:`, `name:`)."
   def attach(target, opts \\ []), do: Alchemsh.Cluster.attach(target, opts)
+  @doc "Disconnect from a connected remote BEAM node."
   def detach(target), do: Alchemsh.Cluster.detach(target)
+  @doc "List the local node followed by all connected cluster peer nodes."
   def nodes, do: Alchemsh.Cluster.nodes()
+  @doc "Execute an RPC (`:rpc.call/5`) on `target`, returning `{:ok, value}` or `{:error, reason}`."
   def rpc(target, mod, fun, args \\ [], timeout \\ 15_000), do: Alchemsh.Cluster.rpc(target, mod, fun, args, timeout)
+  @doc "Run an RPC in parallel across connected nodes, returning rows ready for `show/1`."
   def multicall(mod, fun, args \\ [], opts \\ []), do: Alchemsh.Cluster.multicall(mod, fun, args, opts)
+  @doc "Evaluate an Elixir code string on a remote BEAM node."
   def remote_eval(target, code, opts \\ []), do: Alchemsh.Cluster.remote_eval(target, code, opts)
+  @doc "Collect runtime metrics (memory, processes, schedulers, run_queue, uptime, otp) for a BEAM node."
   def node_info(target \\ node()), do: Alchemsh.Cluster.node_info(target)
 
   # ETS stash, TTL memoization, concurrency, retries, and hot-reload
+  @doc "Store any Elixir value under `key` in the session ETS stash and return it."
   def stash(key, value), do: Alchemsh.Store.stash(key, value)
+  @doc "Retrieve a stashed value from session ETS, or `default` if missing."
   def fetch(key, default \\ nil), do: Alchemsh.Store.fetch(key, default)
+  @doc "Remove `key` from the session ETS stash."
   def unstash(key), do: Alchemsh.Store.unstash(key)
+  @doc "List all stashed ETS entries as maps ready for `show/1`."
   def stashed, do: Alchemsh.Store.stashed()
+  @doc "Cache the result of 0-arity `fun.()` in ETS under `key` (default TTL 300_000 ms)."
   def memo(key, fun) when is_function(fun, 0), do: Alchemsh.Store.memo(key, fun)
+  @doc "Cache `fun.()` in ETS under `key` with options (`[ttl: ms | :infinity, force: boolean]`)."
   def memo(key, opts, fun), do: Alchemsh.Store.memo(key, opts, fun)
+  @doc "Evict a single memoized key from ETS."
   def unmemo(key), do: Alchemsh.Store.unmemo(key)
+  @doc "Clear all memoized entries from ETS (preserving stashed values)."
   def clear_memo, do: Alchemsh.Store.clear_memo()
+  @doc "Run `fun` across `enum` concurrently via `Task.async_stream/3` (opts: `concurrency:`, `timeout:`, `ordered:`, `on_error:`)."
   def pmap(enum, fun, opts \\ []), do: Alchemsh.Store.pmap(enum, fun, opts)
+  @doc "Retry 0-arity `fun.()` up to `attempts` times with exponential backoff."
   def retry(attempts, fun) when is_function(fun, 0), do: Alchemsh.Store.retry(attempts, fun)
+  @doc "Retry 0-arity `fun.()` up to `attempts` times with options (`[backoff: 250, factor: 2, jitter: false]`)."
   def retry(attempts, opts, fun), do: Alchemsh.Store.retry(attempts, opts, fun)
+  @doc "Compile and hot-reload personal Elixir modules in `~/.config/alchemsh/lib/**/*.ex`."
   def reload(opts \\ []), do: Alchemsh.Store.reload(opts)
 
   # Binary & structured text parsers
+  @doc "Format binary data as a canonical plain-ASCII hex + ASCII dump (opts: `limit: 512 | :infinity`, `width: 16`)."
   def hexdump(data, opts \\ []), do: Alchemsh.Parsers.hexdump(data, opts)
+  @doc "Parse newline-delimited JSON (JSONL / NDJSON) into a list of Elixir terms."
   def jsonl(input), do: Alchemsh.Parsers.jsonl(input)
+  @doc "Parse RFC-4180 CSV or TSV text into maps or row lists (opts: `headers: true`, `delimiter: \",\"`)."
   def csv(input, opts \\ []), do: Alchemsh.Parsers.csv(input, opts)
+  @doc "Encode a list of maps or lists into RFC-4180 CSV or TSV text."
   def to_csv(rows, opts \\ []), do: Alchemsh.IOFormats.to_csv(rows, opts)
+  @doc "Parse TOML text into nested Elixir maps."
   def from_toml(input), do: Alchemsh.IOFormats.parse_toml(input)
+  @doc "Serialize an Elixir map into TOML text."
   def to_toml(map), do: Alchemsh.IOFormats.encode_toml(map)
+  @doc "Parse `KEY=VALUE` or `Key: Value` lines into a string-keyed map (opts: `sep: :auto | \"=\" | \":\"`)."
   def kv(input, opts \\ []), do: Alchemsh.Parsers.kv(input, opts)
+  @doc "Extract named capture maps or positional capture lists from matching lines."
   def regex_table(input, regex), do: Alchemsh.Parsers.regex_table(input, regex)
+  @doc "Parse headered whitespace-aligned Unix tables (`ps aux`, `df -h`, `docker ps`) into maps with zero regex."
   def cols(input, opts \\ []), do: Alchemsh.Parsers.cols(input, opts)
 
   # Auto-format file I/O and system clipboard
+  @doc "Read and auto-parse a file by extension (`.json`, `.jsonl`, `.csv`, `.tsv`, `.toml`, `.env`, or raw text)."
   def open(path, opts \\ []), do: Alchemsh.IOFormats.open(path, opts)
+  @doc "Auto-encode Elixir data by extension (`.json`, `.jsonl`, `.csv`, `.tsv`, `.toml`, `.env`) and write to `path`."
   def save(data, path, opts \\ []), do: Alchemsh.IOFormats.save(data, path, opts)
+  @doc "Copy `data` to the system clipboard (`wl-copy`, `pbcopy`, `xclip`, `xsel`) and return `data` unchanged."
   def clip(data, opts \\ []), do: Alchemsh.IOFormats.clip(data, opts)
+  @doc "Read text from the system clipboard (`wl-paste`, `pbpaste`, `xclip`, `xsel`)."
   def paste(opts \\ []), do: Alchemsh.IOFormats.paste(opts)
 
   # Foreign POSIX shell sourcing and virtualenv activation
+  @doc "Source a POSIX/Bash script in a subshell and merge its env, `$PATH`, and `cd` changes into this session."
   def source_sh(path, opts \\ []), do: Alchemsh.Foreign.source_sh(path, opts)
+  @doc "Run a POSIX shell command (or `eval: true` for export-printing tools like `ssh-agent -s`) and apply its env diff."
   def env_from(command, opts \\ []), do: Alchemsh.Foreign.env_from(command, opts)
+  @doc "Activate a Python `.venv`/`venv` directory in pure Elixir (`VIRTUAL_ENV` + `$PATH`)."
   def activate_venv(dir \\ nil, opts \\ []), do: Alchemsh.Foreign.activate_venv(dir, opts)
+  @doc "Deactivate the active Python virtualenv and restore `$PATH` and `VIRTUAL_ENV`."
   def deactivate_venv(opts \\ []), do: Alchemsh.Foreign.deactivate_venv(opts)
 
   # Terse shell-data pipeline helpers

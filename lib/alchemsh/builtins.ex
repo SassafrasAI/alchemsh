@@ -38,7 +38,7 @@ defmodule Alchemsh.Builtins do
   def dispatch("which", args, ctx, _opts), do: which(args, ctx)
   def dispatch("type", args, ctx, _opts), do: type_cmd(args, ctx)
   def dispatch("source", args, ctx, _opts), do: source(args, ctx)
-  def dispatch("help", _args, ctx, _opts), do: ok(help_text(), ctx)
+  def dispatch("help", args, ctx, _opts), do: help_cmd(args, ctx)
   def dispatch("set", args, ctx, _opts), do: set_cmd(args, ctx)
   def dispatch("command", args, ctx, opts), do: command(args, ctx, opts)
   def dispatch("true", _args, ctx, _opts), do: {:ok, %Result{status: 0}, ctx}
@@ -530,24 +530,10 @@ defmodule Alchemsh.Builtins do
   defp newline(""), do: ""
   defp newline(text), do: text <> "\n"
 
-  defp help_text do
-    """
-    alchemsh builtins:
-      cd pwd pushd popd dirs z export unset alias unalias abbr unabbr
-      bind unbind source-sh trust untrust allow deny
-      jobs fg bg disown exit quit
-      which type source history help set command
-      true false
-
-    Elixir runs as Elixir. Programs, pipes, and redirects run as a shell.
-    $(cmd) and ~o(cmd) capture stdout. $[cmd] and ~x(cmd) run in the foreground.
-    Helpers: lines/1, from_json/1, to_json/1, from_toml/1, to_toml/1, to_csv/1,
-             open/1, save/2, clip/1, paste/0, source_sh/1, env_from/1,
-             activate_venv/0, deactivate_venv/0, table/1, show/1, glob/1, stat/0, stat/1,
-             cols/1, where/2, where/3, pick/2, pluck/2, top/2, top/3, bottom/2, bottom/3, tally/1, tally/2,
-             v/0, last_result/0, ssh_run/2, ssh_stream/2, ssh_map/2, supervise/2, logs/1, services/0,
-             on_change/2, attach/1, rpc/4, node_info/0, pmap/2, retry/2,
-             memo/2, stash/2, fetch/1, reload/0, hexdump/1, jsonl/1, csv/1, kv/1, regex_table/2.
-    """
+  defp help_cmd(args, ctx) do
+    case Alchemsh.Help.render(args) do
+      {:ok, text} -> ok(text, ctx)
+      {:error, text} -> {:ok, %Result{status: 1, out: text}, ctx}
+    end
   end
 end

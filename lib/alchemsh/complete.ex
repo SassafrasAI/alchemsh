@@ -107,6 +107,9 @@ defmodule Alchemsh.Complete do
           cmd == "unbind" ->
             Map.keys(ctx.keybindings || %{})
 
+          cmd == "help" ->
+            Alchemsh.Help.topics()
+
           cmd == "unset" ->
             Map.keys(ctx.env)
 

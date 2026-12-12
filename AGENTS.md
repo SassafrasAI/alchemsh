@@ -68,7 +68,8 @@ lib/
     complete.ex                # Context-aware completers (git, mix, ssh, cd, kill, $VAR, --help, map keys)
     prompt.ex                  # Starship auto-integration + built-in async git/duration prompt
     history.ex                 # Structured JSONL history + frecency directory ranking
-    helpers.ex                 # Auto-imported Elixir helpers (lines, from_json, to_json, table, glob, v, ssh_*)
+    helpers.ex                 # Auto-imported Elixir helpers (lines, stat, cols, where, pick, pluck, top, tally, show, help, ...)
+    help.ex                    # Interactive per-topic help registry (`help`, `help memo`, `help(:cols)`)
     deps.ex                    # Runtime Hex & path package loader (Alchemsh.deps / Mix.install cache)
     ssh.ex                     # Portable `alchemsh ssh` bootstrapper + ControlMaster ssh_run/ssh_stream/ssh_map
     autoenv.ex                 # Trusted project-local .env / .alchemsh.exs loader & restorer
