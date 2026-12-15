@@ -235,7 +235,7 @@ defmodule Alchemsh.Reader do
 
   defp apply_actions([action | rest], source, prompt, state, ctx, pending, %{ctrl_x_pending: true} = view) do
     view = %{view | ctrl_x_pending: false}
-    spec = Keys.action_to_spec(action)
+    {spec, rest} = chord_spec(action, rest)
     chord = if spec, do: "ctrl-x " <> spec, else: nil
 
     cond do
@@ -287,6 +287,16 @@ defmodule Alchemsh.Reader do
         run_user_binding(binding, rest, source, prompt, state, ctx, pending, view)
     end
   end
+
+  # The key after Ctrl-X may be a plain character (`ctrl-x g`). Typed-ahead
+  # characters arrive coalesced into one insert, so only the first one belongs
+  # to the chord; the rest is replayed as ordinary input.
+  defp chord_spec({:insert, <<ch::utf8, more::binary>>}, rest) do
+    rest = if more == "", do: rest, else: [{:insert, more} | rest]
+    {String.downcase(<<ch::utf8>>), rest}
+  end
+
+  defp chord_spec(action, rest), do: {Keys.action_to_spec(action), rest}
 
   defp dispatch_editor_action(action, rest, source, prompt, state, ctx, pending, view) do
     state =
