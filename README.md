@@ -20,6 +20,7 @@ Core `alchemsh` has **zero Hex dependencies** (pure Elixir 1.18+ stdlib + one se
 | [docs/recipes.md](docs/recipes.md) | Deep real-world cookbook: disk triage, JSON/CSV/KV/logs, multi-repo git, fleet SSH, OTP services, live BEAM debugging, binary forensics |
 | [docs/reference.md](docs/reference.md) | Complete reference: CLI flags, classifier rules, grammar, every builtin, every helper signature, Emacs/Vi keybindings, config, and C helper protocol |
 | [AGENTS.md](AGENTS.md) | Contributor & coding-agent architecture invariants and module map |
+| [skills/alchemsh/SKILL.md](skills/alchemsh/SKILL.md) | Claude Code skill that teaches AI agents how to use alchemsh (`make install-skill`) |
 
 ---
 
@@ -69,6 +70,12 @@ Install onto your `PATH` (defaults to `~/.local/bin/alchemsh`; override with `PR
 ```sh
 make install
 alchemsh
+```
+
+Teach Claude Code (or any agent that reads `SKILL.md` skills) how to use alchemsh:
+
+```sh
+make install-skill   # copies skills/alchemsh to ~/.claude/skills/alchemsh (SKILLDIR=... to override)
 ```
 
 > Daily-driver tip: keep `/bin/bash` (or `/bin/sh`) as your OS login shell so desktop/system startup scripts stay standard, and configure your terminal emulator (`foot`, `ghostty`, `kitty`, `alacritty`, `wezterm`) to launch `~/.local/bin/alchemsh`.
