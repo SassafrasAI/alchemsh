@@ -4,6 +4,12 @@ defmodule Alchemsh.ExternalCompleteTest do
   alias Alchemsh.Context
   alias Alchemsh.ExternalComplete
 
+  # Generous timeout for the mock completers. macOS (and endpoint security
+  # tools) scan each newly written executable on first launch, which can take
+  # longer than the 250ms production default and made these tests flaky. The
+  # timeout behaviour itself is covered by the "timeout protection" test.
+  @mock_timeout_ms 5_000
+
   setup do
     ExternalComplete.clear_cache()
 
@@ -55,7 +61,8 @@ defmodule Alchemsh.ExternalCompleteTest do
           ["--no-pager"],
           "c",
           ctx,
-          carapace: carapace
+          carapace: carapace,
+          timeout_ms: @mock_timeout_ms
         )
 
       assert meta == [
@@ -66,7 +73,10 @@ defmodule Alchemsh.ExternalCompleteTest do
                {"status", "Show working tree status"}
              ]
 
-      assert ExternalComplete.candidates("git", ["--no-pager"], "c", ctx, carapace: carapace) == [
+      assert ExternalComplete.candidates("git", ["--no-pager"], "c", ctx,
+               carapace: carapace,
+               timeout_ms: @mock_timeout_ms
+             ) == [
                "branch",
                "checkout",
                "clone",
@@ -85,12 +95,33 @@ defmodule Alchemsh.ExternalCompleteTest do
       bad_json = write_script(tmp_dir, "bad_json", "printf '{not valid json'")
       empty_out = write_script(tmp_dir, "empty_out", "true")
       no_values = write_script(tmp_dir, "no_values", "printf '{\"other\": []}'")
-      fail_exit = write_script(tmp_dir, "fail_exit", "printf '{\"values\": [{\"value\": \"x\"}]}'; exit 1")
 
-      assert ExternalComplete.candidates("git", [], "a", ctx, carapace: bad_json, cache: false) == []
-      assert ExternalComplete.candidates("git", [], "b", ctx, carapace: empty_out, cache: false) == []
-      assert ExternalComplete.candidates("git", [], "c", ctx, carapace: no_values, cache: false) == []
-      assert ExternalComplete.candidates("git", [], "d", ctx, carapace: fail_exit, cache: false) == []
+      fail_exit =
+        write_script(tmp_dir, "fail_exit", "printf '{\"values\": [{\"value\": \"x\"}]}'; exit 1")
+
+      assert ExternalComplete.candidates("git", [], "a", ctx,
+               carapace: bad_json,
+               cache: false,
+               timeout_ms: @mock_timeout_ms
+             ) == []
+
+      assert ExternalComplete.candidates("git", [], "b", ctx,
+               carapace: empty_out,
+               cache: false,
+               timeout_ms: @mock_timeout_ms
+             ) == []
+
+      assert ExternalComplete.candidates("git", [], "c", ctx,
+               carapace: no_values,
+               cache: false,
+               timeout_ms: @mock_timeout_ms
+             ) == []
+
+      assert ExternalComplete.candidates("git", [], "d", ctx,
+               carapace: fail_exit,
+               cache: false,
+               timeout_ms: @mock_timeout_ms
+             ) == []
     end
   end
 
@@ -120,7 +151,8 @@ defmodule Alchemsh.ExternalCompleteTest do
           ["commit", "-m", "hello world"],
           "st",
           ctx,
-          fish: fish
+          fish: fish,
+          timeout_ms: @mock_timeout_ms
         )
 
       assert meta == [
@@ -134,7 +166,8 @@ defmodule Alchemsh.ExternalCompleteTest do
                ["commit", "-m", "hello world"],
                "st",
                ctx,
-               fish: fish
+               fish: fish,
+               timeout_ms: @mock_timeout_ms
              ) == ["stash", "status", "switch"]
 
       logged = File.read!(log_file) |> String.split("\n", trim: true)
@@ -145,7 +178,11 @@ defmodule Alchemsh.ExternalCompleteTest do
       fish = write_script(tmp_dir, "fail_fish", "printf 'foo\\tbar\\n'; exit 2")
       ctx = %{ctx | config: Map.put(ctx.config, :external_completer, :fish)}
 
-      assert ExternalComplete.candidates("git", [], "", ctx, fish: fish, cache: false) == []
+      assert ExternalComplete.candidates("git", [], "", ctx,
+               fish: fish,
+               cache: false,
+               timeout_ms: @mock_timeout_ms
+             ) == []
     end
   end
 
@@ -158,7 +195,10 @@ defmodule Alchemsh.ExternalCompleteTest do
 
       ctx = %{ctx | config: Map.put(ctx.config, :external_completer, false)}
 
-      assert ExternalComplete.candidates("git", [], "ch", ctx, carapace: carapace) == []
+      assert ExternalComplete.candidates("git", [], "ch", ctx,
+               carapace: carapace,
+               timeout_ms: @mock_timeout_ms
+             ) == []
     end
 
     test "auto mode prefers carapace over fish and falls back to fish when carapace is absent", %{
@@ -178,19 +218,22 @@ defmodule Alchemsh.ExternalCompleteTest do
       assert ExternalComplete.candidates("git", [], "from", ctx,
                carapace: carapace,
                fish: fish,
-               cache: false
+               cache: false,
+               timeout_ms: @mock_timeout_ms
              ) == ["from_carapace"]
 
       assert ExternalComplete.candidates("git", [], "from", ctx,
                carapace: nil,
                fish: fish,
-               cache: false
+               cache: false,
+               timeout_ms: @mock_timeout_ms
              ) == ["from_fish"]
 
       assert ExternalComplete.candidates("git", [], "from", ctx,
                carapace: nil,
                fish: nil,
-               cache: false
+               cache: false,
+               timeout_ms: @mock_timeout_ms
              ) == []
     end
 
@@ -204,15 +247,28 @@ defmodule Alchemsh.ExternalCompleteTest do
       File.mkdir_p!(dir_carapace)
 
       write_script(dir_fish, "fish", "printf 'fish_hit\\tdesc\\n'")
-      write_script(dir_carapace, "carapace", "printf '{\"values\":[{\"value\":\"carapace_hit\"}]}'")
+
+      write_script(
+        dir_carapace,
+        "carapace",
+        "printf '{\"values\":[{\"value\":\"carapace_hit\"}]}'"
+      )
 
       Alchemsh.Which.clear_cache()
       ctx_fish = %{ctx | env: Map.put(ctx.env, "PATH", [dir_fish])}
-      assert ExternalComplete.candidates("git", [], "", ctx_fish, cache: false) == ["fish_hit"]
+
+      assert ExternalComplete.candidates("git", [], "", ctx_fish,
+               cache: false,
+               timeout_ms: @mock_timeout_ms
+             ) == ["fish_hit"]
 
       Alchemsh.Which.clear_cache()
       ctx_carapace = %{ctx | env: Map.put(ctx.env, "PATH", [dir_carapace, dir_fish])}
-      assert ExternalComplete.candidates("git", [], "", ctx_carapace, cache: false) == ["carapace_hit"]
+
+      assert ExternalComplete.candidates("git", [], "", ctx_carapace,
+               cache: false,
+               timeout_ms: @mock_timeout_ms
+             ) == ["carapace_hit"]
     end
 
     test "returns empty list when binary is missing or not executable", %{
@@ -224,8 +280,16 @@ defmodule Alchemsh.ExternalCompleteTest do
       File.chmod!(non_exec, 0o644)
 
       ctx_c = %{ctx | config: Map.put(ctx.config, :external_completer, :carapace)}
-      assert ExternalComplete.candidates("git", [], "", ctx_c, carapace: non_exec) == []
-      assert ExternalComplete.candidates("git", [], "", ctx_c, carapace: Path.join(tmp_dir, "missing")) == []
+
+      assert ExternalComplete.candidates("git", [], "", ctx_c,
+               carapace: non_exec,
+               timeout_ms: @mock_timeout_ms
+             ) == []
+
+      assert ExternalComplete.candidates("git", [], "", ctx_c,
+               carapace: Path.join(tmp_dir, "missing"),
+               timeout_ms: @mock_timeout_ms
+             ) == []
     end
   end
 
@@ -275,26 +339,30 @@ defmodule Alchemsh.ExternalCompleteTest do
 
       assert ExternalComplete.candidates_with_meta("git", ["diff"], "ch", ctx,
                carapace: carapace,
-               ttl_ms: 5_000
+               ttl_ms: 5_000,
+               timeout_ms: @mock_timeout_ms
              ) == [{"checkout", "Switch branches"}]
 
       # Second call hits ETS cache without running the script again.
       assert ExternalComplete.candidates("git", ["diff"], "ch", ctx,
                carapace: carapace,
-               ttl_ms: 5_000
+               ttl_ms: 5_000,
+               timeout_ms: @mock_timeout_ms
              ) == ["checkout"]
 
       assert count_lines(count_file) == 1
 
       # Verify ETS table name and key shape directly.
       key = {:carapace, "git", ["diff"], "ch"}
+
       assert [{^key, _expires_at, [{"checkout", "Switch branches"}]}] =
                :ets.lookup(:alchemsh_ext_complete, key)
 
       # Different prefix triggers a fresh invocation.
       assert ExternalComplete.candidates("git", ["diff"], "co", ctx,
                carapace: carapace,
-               ttl_ms: 5_000
+               ttl_ms: 5_000,
+               timeout_ms: @mock_timeout_ms
              ) == ["checkout"]
 
       assert count_lines(count_file) == 2
@@ -304,7 +372,8 @@ defmodule Alchemsh.ExternalCompleteTest do
 
       assert ExternalComplete.candidates("git", ["diff"], "ch", ctx,
                carapace: carapace,
-               ttl_ms: 40
+               ttl_ms: 40,
+               timeout_ms: @mock_timeout_ms
              ) == ["checkout"]
 
       assert count_lines(count_file) == 3
@@ -314,7 +383,8 @@ defmodule Alchemsh.ExternalCompleteTest do
 
       assert ExternalComplete.candidates("git", ["diff"], "ch", ctx,
                carapace: carapace,
-               ttl_ms: 5_000
+               ttl_ms: 5_000,
+               timeout_ms: @mock_timeout_ms
              ) == ["checkout"]
 
       assert count_lines(count_file) == 4
