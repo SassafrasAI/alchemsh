@@ -370,7 +370,7 @@ defmodule Alchemsh.Executor do
         {:error, "recursive alias: #{name}", ctx}
 
       alias_on and match?({:fun, _}, Map.get(ctx.aliases, name)) ->
-        run_fun(name, words, ctx, input)
+        run_fun(name, words, ctx, opts, input)
 
       alias_on and match?({:cmd, _}, Map.get(ctx.aliases, name)) ->
         {:cmd, text} = Map.get(ctx.aliases, name)
@@ -405,20 +405,82 @@ defmodule Alchemsh.Executor do
     end
   end
 
-  defp run_fun(name, words, ctx, input) do
+  defp run_fun(name, words, ctx, opts, input) do
     {:fun, fun} = Map.get(ctx.aliases, name)
 
     case Expand.expand_words(words, ctx) do
       {:ok, args, ctx} ->
-        try do
-          fun.(%{args: args, stdin: input_bytes(input)})
-          |> value_result([name | args], ctx)
-        rescue
-          error -> {:error, Exception.message(error), ctx}
+        argv = [name | args]
+
+        case call_fun(fun, %{args: args, stdin: input_bytes(input)}, ctx, opts) do
+          {:ok, value, ctx} ->
+            value_result(value, argv, ctx)
+
+          {:interrupted, ctx} ->
+            IO.write(:stderr, "^C\n")
+            {:ok, %Result{status: 130, out: "", argv: argv}, %{ctx | last_status: 130}}
+
+          {:error, _, _} = error ->
+            error
         end
 
       {:error, _, _} = error ->
         error
+    end
+  end
+
+  # Function aliases behave like shell functions: they run against the live
+  # session (`Alchemsh.current/0`), and whatever they commit (`put_env/2`,
+  # `cd/1`, `alias/2`, ...) persists after they return. Top-level foreground
+  # calls on a terminal run under the SIGINT watch so Ctrl-C interrupts them.
+  defp call_fun(fun, arg, ctx, opts) do
+    interruptible =
+      Keyword.get(opts, :mode, :foreground) == :foreground and
+        not Keyword.get(opts, :nested, false) and Alchemsh.Proc.tty?()
+
+    with true <- interruptible,
+         {:ok, sock} <- Alchemsh.Proc.watch_interrupt() do
+      call_fun_watched(fun, arg, ctx, sock)
+    else
+      _ -> call_fun_direct(fun, arg, ctx)
+    end
+  end
+
+  defp call_fun_direct(fun, arg, ctx) do
+    Alchemsh.commit(ctx)
+    value = fun.(arg)
+    {:ok, value, Alchemsh.current()}
+  rescue
+    error -> {:error, Exception.message(error), ctx}
+  end
+
+  defp call_fun_watched(fun, arg, ctx, sock) do
+    parent = self()
+    tag = make_ref()
+    {pid, mon} = spawn_monitor(fn -> send(parent, {tag, call_fun_direct(fun, arg, ctx)}) end)
+
+    try do
+      receive do
+        {^tag, result} ->
+          Process.demonitor(mon, [:flush])
+          result
+
+        {:DOWN, ^mon, :process, ^pid, reason} ->
+          {:error, "alias crashed: #{inspect(reason)}", ctx}
+
+        {:tcp, ^sock, <<1::32-big-signed>>} ->
+          Process.exit(pid, :kill)
+
+          receive do
+            {:DOWN, ^mon, :process, ^pid, _} -> :ok
+          after
+            200 -> :ok
+          end
+
+          {:interrupted, ctx}
+      end
+    after
+      Alchemsh.Proc.unwatch_interrupt(sock)
     end
   end
 

@@ -174,6 +174,32 @@ def main():
         read_until(b"> ", timeout=5.0)
         print("[OK] job control (Ctrl-Z / jobs / fg / Ctrl-C)")
 
+        # 9. Ctrl-C interrupts a long-running function alias; the session survives.
+        # Sync on output-only markers: OSC 133;B ends each rendered prompt, and
+        # read_until discards what it reads past the needle.
+        prompt_end = b"\x1b]133;B"
+        send(b'Alchemsh.alias("spin", fn _ -> Process.sleep(:infinity) end)\r')
+        read_until(b"=> {:fun", timeout=5.0)
+        read_until(prompt_end, timeout=5.0)
+        send(b"spin\r")
+        time.sleep(0.4)
+        send(b"\x03")
+        read_until(b"[130]", timeout=5.0)
+        read_until(prompt_end, timeout=5.0)
+        send(b'IO.puts("after_" <> "spin")\r')
+        read_until(b"after_spin", timeout=5.0)
+        read_until(prompt_end, timeout=5.0)
+        print("[OK] Ctrl-C interrupts a function alias")
+
+        # 10. Ctrl-X followed by a plain letter is a bindable chord
+        send(b'Alchemsh.bind("ctrl-x g", "echo chord_" <> "ok")\r')
+        read_until(b"=> :ok", timeout=5.0)
+        read_until(prompt_end, timeout=5.0)
+        send(b"\x18g")
+        read_until(b"chord_ok", timeout=5.0)
+        read_until(prompt_end, timeout=5.0)
+        print("[OK] Ctrl-X <letter> chord binding")
+
         # 7. Clean exit
         send(b"exit 0\r")
         rc = wait_exit(proc, master, timeout=5.0)
