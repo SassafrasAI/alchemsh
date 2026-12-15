@@ -154,6 +154,39 @@ defmodule Alchemsh.EngineTest do
     assert Context.get_env(ctx, "ALCHEMSH_TEST_FOO") == "hello world"
   end
 
+  test "function aliases can update the session like shell functions", %{ctx: ctx} do
+    dir = Path.join(System.tmp_dir!(), "alchemsh-fnalias-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    setup = fn %{args: [value]} ->
+      Alchemsh.put_env("ALCHEMSH_TEST_FOO", value)
+      Alchemsh.cd(dir)
+      Alchemsh.alias("defined_by_fn", "echo from-fn")
+      nil
+    end
+
+    ctx = %{ctx | aliases: Map.put(ctx.aliases, "setup_env", {:fun, setup})}
+
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("setup_env bar", ctx)
+    assert Context.get_env(ctx, "ALCHEMSH_TEST_FOO") == "bar"
+    assert ctx.cwd == dir
+    assert {:shell, %Result{out: "bar\n"}, ctx} = Engine.eval("echo $ALCHEMSH_TEST_FOO", ctx)
+    assert {:shell, %Result{out: "from-fn\n"}, _} = Engine.eval("defined_by_fn", ctx)
+
+    File.rm_rf!(dir)
+  end
+
+  test "function aliases that raise keep the session unchanged", %{ctx: ctx} do
+    boom = fn _ ->
+      Alchemsh.put_env("ALCHEMSH_TEST_FOO", "half-done")
+      raise "boom"
+    end
+
+    ctx = %{ctx | aliases: Map.put(ctx.aliases, "boom", {:fun, boom})}
+    assert {:error, "boom", ctx} = Engine.eval("boom", ctx)
+    refute Context.get_env(ctx, "ALCHEMSH_TEST_FOO") == "half-done"
+  end
+
   test "keeps the logical cwd through a symlinked directory across commands", %{ctx: ctx} do
     root = Path.join(System.tmp_dir!(), "alchemsh-logical-#{System.unique_integer([:positive])}")
     real = Path.join(root, "real")

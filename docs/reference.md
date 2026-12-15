@@ -495,7 +495,7 @@ All 31 builtin names registered in `Alchemsh.Which.builtins/0` and handled by
 | `command` | `command name [args...]` | Run `name` bypassing `ctx.aliases` (still resolves builtins and `$PATH` executables, preserving redirects). Status `1` if no args. | `command ls -la` |
 | `source` | `source file` | Read `file` (expanded via `Which.expand_path/2`) and evaluate its lines in the current session via `Engine.run_source/3` (`record: false`). Status `1` if missing arg or file unreadable. | `source ./env.exs` |
 | `source-sh` | `source-sh file [args...]` | Source a POSIX/Bash shell script in a subshell, diff its `env -0` and `pwd`, and apply exported variables, `$PATH` updates, unsets, and `cd` directly into the live `alchemsh` session. | `source-sh .venv/bin/activate` |
-| `bind` | `bind [key [command...]]` | List custom keybindings (no args), inspect one key, or bind a key spec (`alt-g`, `ctrl-x ctrl-g`, `c-j`) to a shell command. For Elixir widget functions use `Alchemsh.bind/2`. | `bind alt-g git status` |
+| `bind` | `bind [key [command...]]` | List custom keybindings (no args), inspect one key, or bind a key spec (`alt-g`, `ctrl-x ctrl-g`, `ctrl-x g`, `c-j`) to a shell command. After `Ctrl-X` the second key may be a control key or a plain character. For Elixir widget functions use `Alchemsh.bind/2`. | `bind alt-g git status` |
 | `unbind` | `unbind key...` | Remove one or more custom keybindings. | `unbind alt-g` |
 | `help` | `help [topic]` | Show categorized overview (no args) or detailed usage, options, examples, and related commands for any builtin, helper, or concept (with typo suggestions and `help <Tab>` completion). Also callable from Elixir as `help(:memo)` / `help("memo")`. | `help`, `help memo`, `help cols` |
 | `exit` | `exit [code]` | Exit the shell with integer `code` (default `ctx.last_status \|\| 0`). Non-numeric arg prints error and returns status `2`. | `exit`, `exit 0` |
@@ -550,7 +550,7 @@ the host Elixir's `mix` (and sibling `eex`) ebin paths via
 | `run/1` | `Alchemsh.run(command)` | Evaluate `command` with `mode: :foreground, record: false, nested: true`. Does not raise on non-zero exit. | `%Alchemsh.Result{}` |
 | `get_env/1` | `Alchemsh.get_env(name)` | Fetch env var from `current().env` (`*PATH` vars return `[String.t()]`). | `String.t() \| [String.t()] \| nil` |
 | `put_env/2` | `Alchemsh.put_env(name, value)` | Set env var in `ctx.env` and OS env; marks status touched. | `value` |
-| `alias/2` | `Alchemsh.alias(name, cmd_or_fun)` | Define a command alias (`is_binary`) or 1-arity function alias (`fn %{args: [String.t()], stdin: String.t()} -> result end`). | `{:cmd, cmd} \| {:fun, fun}` |
+| `alias/2` | `Alchemsh.alias(name, cmd_or_fun)` | Define a command alias (`is_binary`) or 1-arity function alias (`fn %{args: [String.t()], stdin: String.t()} -> result end`). Function aliases behave like shell functions: they run against the live session, and changes they commit (`put_env/2`, `cd/1`, `alias/2`, ...) persist after they return (not if they raise). Top-level foreground calls on a terminal run under the SIGINT watch, so `Ctrl-C` interrupts them (status `130`). Return a binary to print/pipe it, a `%Alchemsh.Result{}` to set the status, or `nil` for no output. | `{:cmd, cmd} \| {:fun, fun}` |
 | `unalias/1` | `Alchemsh.unalias(name)` | Delete alias `name`. | `:ok` |
 | `abbr/2` | `Alchemsh.abbr(name, expansion)` | Register an interactive abbreviation. | `expansion` |
 | `unabbr/1` | `Alchemsh.unabbr(name)` | Delete abbreviation `name`. | `:ok` |
