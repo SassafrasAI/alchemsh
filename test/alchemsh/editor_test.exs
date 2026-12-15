@@ -171,6 +171,9 @@ defmodule Alchemsh.EditorTest do
     printf '  -a, --all       show all\\n      --almost-all  almost\\n'
     """)
     File.chmod!(fake, 0o755)
+    # run it once: macOS scans a new executable on first launch, which can exceed
+    # the 250ms --help deadline used by flag completion
+    System.cmd(fake, ["--help"])
     # set PATH on this ctx only: Context.put_env/3 would also export it to the OS env
     path = [bin_dir | List.wrap(Alchemsh.Context.get_env(ctx, "PATH"))]
     flags_ctx = %{ctx | env: Map.put(ctx.env, "PATH", path)}
