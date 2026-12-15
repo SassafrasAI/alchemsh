@@ -91,7 +91,8 @@ defmodule Alchemsh.EngineTest do
   test "changes directory and expands globs from that directory", %{ctx: ctx} do
     assert {:shell, %Result{status: 0}, ctx} = Engine.eval("cd /tmp", ctx)
     assert ctx.cwd == "/tmp"
-    assert File.cwd!() == "/tmp"
+    # the OS cwd is the physical path (/private/tmp on macOS); same directory either way
+    assert File.stat!(File.cwd!()).inode == File.stat!("/tmp").inode
 
     dir = Path.join(System.tmp_dir!(), "alchemsh-glob-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
@@ -151,6 +152,22 @@ defmodule Alchemsh.EngineTest do
 
     assert {:shell, %Result{status: 0}, ctx} = Engine.eval(~s/ALCHEMSH_TEST_FOO="hello world"/, ctx)
     assert Context.get_env(ctx, "ALCHEMSH_TEST_FOO") == "hello world"
+  end
+
+  test "keeps the logical cwd through a symlinked directory across commands", %{ctx: ctx} do
+    root = Path.join(System.tmp_dir!(), "alchemsh-logical-#{System.unique_integer([:positive])}")
+    real = Path.join(root, "real")
+    link = Path.join(root, "link")
+    File.mkdir_p!(real)
+    File.ln_s!(real, link)
+
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("cd #{link}", ctx)
+    assert ctx.cwd == link
+    # the next top-level command re-syncs with getcwd(); the logical path must survive
+    assert {:shell, %Result{status: 0}, ctx} = Engine.eval("command true", ctx)
+    assert ctx.cwd == link
+
+    File.rm_rf!(root)
   end
 
   test "auto_cd works for .. and nested relative directories", %{ctx: ctx} do

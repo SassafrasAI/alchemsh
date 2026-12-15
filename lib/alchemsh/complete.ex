@@ -225,14 +225,28 @@ defmodule Alchemsh.Complete do
   end
 
   defp kill_pids(token) do
+    list_pids()
+    |> Enum.filter(&(Regex.match?(~r/^\d+$/, &1) and String.starts_with?(&1, token)))
+    |> Enum.take(40)
+  end
+
+  # Linux exposes /proc; macOS and the BSDs do not, so fall back to POSIX `ps`.
+  defp list_pids do
     case File.ls("/proc") do
       {:ok, entries} ->
         entries
-        |> Enum.filter(&(Regex.match?(~r/^\d+$/, &1) and String.starts_with?(&1, token)))
-        |> Enum.take(40)
 
       _ ->
-        []
+        case System.find_executable("ps") do
+          nil ->
+            []
+
+          ps ->
+            case System.cmd(ps, ["-A", "-o", "pid="], stderr_to_stdout: true) do
+              {out, 0} -> out |> String.split() |> Enum.map(&String.trim/1)
+              _ -> []
+            end
+        end
     end
   end
 

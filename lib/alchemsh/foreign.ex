@@ -212,7 +212,9 @@ defmodule Alchemsh.Foreign do
       build_child_env(ctx) ++
         [
           {"ALCHEMSH_ENV_OUT", after_env_file},
-          {"ALCHEMSH_PWD_OUT", after_pwd_file}
+          {"ALCHEMSH_PWD_OUT", after_pwd_file},
+          # lets `pwd -L` report the logical path (macOS /tmp -> /private/tmp)
+          {"PWD", cwd}
         ]
 
     try do
@@ -313,12 +315,12 @@ defmodule Alchemsh.Foreign do
 
     """
     #{q_env} -0 > #{q_before_env}
-    pwd -P > #{q_before_pwd}
+    pwd -L > #{q_before_pwd}
     #{body}
     __alchemsh_rc=$?
     if [ "$__alchemsh_rc" -ne 0 ]; then exit "$__alchemsh_rc"; fi
     #{q_env} -0 > #{q_after_env}
-    pwd -P > #{q_after_pwd}
+    pwd -L > #{q_after_pwd}
     """
   end
 
