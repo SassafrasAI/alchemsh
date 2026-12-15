@@ -171,8 +171,9 @@ defmodule Alchemsh.EditorTest do
     printf '  -a, --all       show all\\n      --almost-all  almost\\n'
     """)
     File.chmod!(fake, 0o755)
+    # set PATH on this ctx only: Context.put_env/3 would also export it to the OS env
     path = [bin_dir | List.wrap(Alchemsh.Context.get_env(ctx, "PATH"))]
-    flags_ctx = Alchemsh.Context.put_env(ctx, "PATH", path)
+    flags_ctx = %{ctx | env: Map.put(ctx.env, "PATH", path)}
     ls_flags = Alchemsh.Complete.candidates("fakecli --al", 12, flags_ctx)
     assert "--all" in ls_flags
     File.rm_rf!(bin_dir)
