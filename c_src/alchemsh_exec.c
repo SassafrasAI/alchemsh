@@ -20,6 +20,10 @@
  *   opcode 14: run background native multi-stage pipeline with fd redirects
  */
 #define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__)
+/* _POSIX_C_SOURCE hides BSD extensions such as SIGWINCH on macOS. */
+#define _DARWIN_C_SOURCE
+#endif
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -1367,6 +1371,17 @@ static int shell_mode(char *escript, int argc, char **argv) {
   int status;
 
   shell_pgrp = getpgrp();
+#ifdef __APPLE__
+  /* macOS poll() reports POLLNVAL for the /dev/tty alias device, so the
+   * raw tty stream never sees input. Open the real terminal device instead. */
+  {
+    const char *name = isatty(STDIN_FILENO) ? ttyname(STDIN_FILENO) : NULL;
+    if (name != NULL) {
+      tty_fd = open(name, O_RDWR | O_CLOEXEC);
+    }
+  }
+  if (tty_fd < 0)
+#endif
   tty_fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
 
   if (make_signal_pipe(sigchld_pipe) < 0 || make_signal_pipe(sigwinch_pipe) < 0 ||

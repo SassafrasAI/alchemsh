@@ -27,6 +27,9 @@ pty-test: build
 
 install: build
 	mkdir -p "$(LIBDIR)/priv" "$(LIBDIR)/bin" "$(BINDIR)"
+	# Remove before copying: overwriting a signed Mach-O in place makes macOS
+	# kill it with SIGKILL (stale code-signature cache on the old inode).
+	rm -f "$(LIBDIR)/priv/alchemsh.escript" "$(LIBDIR)/priv/alchemsh_exec" "$(LIBDIR)/bin/alchemsh"
 	cp priv/alchemsh.escript "$(LIBDIR)/priv/alchemsh.escript"
 	cp priv/alchemsh_exec "$(LIBDIR)/priv/alchemsh_exec"
 	cp bin/alchemsh "$(LIBDIR)/bin/alchemsh"

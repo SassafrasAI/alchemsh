@@ -13,6 +13,10 @@ defmodule Alchemsh.Deps do
 
   @install_script """
   install_dir = System.fetch_env!("MIX_INSTALL_DIR") |> Path.expand()
+  # The script runs with cwd = install_dir; File.cwd!/0 is its physical path,
+  # which is what :code.get_path/0 reports when the dir sits under a symlink
+  # (macOS /var -> /private/var).
+  install_prefixes = Enum.uniq([install_dir <> "/", File.cwd!() <> "/"])
   before_apps = Application.started_applications() |> Enum.map(&elem(&1, 0)) |> MapSet.new()
   deps = System.fetch_env!("ALCHEMSH_DEPS_B64") |> Base.decode64!() |> :erlang.binary_to_term()
 
@@ -22,7 +26,7 @@ defmodule Alchemsh.Deps do
     :code.get_path()
     |> Enum.map(&List.to_string/1)
     |> Enum.map(&Path.expand/1)
-    |> Enum.filter(&String.starts_with?(&1, install_dir <> "/"))
+    |> Enum.filter(&String.starts_with?(&1, install_prefixes))
     |> Enum.uniq()
 
   install_apps =

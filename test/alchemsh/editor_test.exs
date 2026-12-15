@@ -162,9 +162,21 @@ defmodule Alchemsh.EditorTest do
     assert "lib/" in cd_cands
     refute "mix.exs" in cd_cands
 
-    # Flag completion from --help
-    ls_flags = Alchemsh.Complete.candidates("ls --al", 7, ctx)
+    # Flag completion from --help (a fake CLI: BSD/macOS `ls` has no --help)
+    bin_dir = Path.join(System.tmp_dir!(), "alchemsh-flags-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(bin_dir)
+    fake = Path.join(bin_dir, "fakecli")
+    File.write!(fake, """
+    #!/bin/sh
+    printf '  -a, --all       show all\\n      --almost-all  almost\\n'
+    """)
+    File.chmod!(fake, 0o755)
+    # set PATH on this ctx only: Context.put_env/3 would also export it to the OS env
+    path = [bin_dir | List.wrap(Alchemsh.Context.get_env(ctx, "PATH"))]
+    flags_ctx = %{ctx | env: Map.put(ctx.env, "PATH", path)}
+    ls_flags = Alchemsh.Complete.candidates("fakecli --al", 12, flags_ctx)
     assert "--all" in ls_flags
+    File.rm_rf!(bin_dir)
 
     # kill PID completion
     kill_cands = Alchemsh.Complete.candidates("kill ", 5, ctx)

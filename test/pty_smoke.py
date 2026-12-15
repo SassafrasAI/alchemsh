@@ -19,6 +19,26 @@ def set_winsize(fd, rows, cols):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 
+def wait_exit(proc, master, timeout=5.0):
+    """Wait for exit while draining the PTY master.
+
+    macOS PTY buffers are small; if nobody reads the master, the shell can
+    block writing its final output and never exit.
+    """
+    end = time.time() + timeout
+    while time.time() < end:
+        rc = proc.poll()
+        if rc is not None:
+            return rc
+        r, _, _ = select.select([master], [], [], 0.05)
+        if r:
+            try:
+                os.read(master, 4096)
+            except OSError:
+                pass
+    raise subprocess.TimeoutExpired(proc.args, timeout)
+
+
 def main():
     master, slave = pty.openpty()
     set_winsize(master, 24, 80)
@@ -156,7 +176,7 @@ def main():
 
         # 7. Clean exit
         send(b"exit 0\r")
-        rc = proc.wait(timeout=5.0)
+        rc = wait_exit(proc, master, timeout=5.0)
         assert rc == 0, f"expected exit 0, got {rc}"
         print("[OK] clean exit 0")
     finally:
@@ -218,7 +238,7 @@ def test_starship():
         os.write(master, b"\x0c")
         read_until(b"\x1b[2J\x1b[H", timeout=5.0)
         os.write(master, b"exit 0\r")
-        rc = proc.wait(timeout=5.0)
+        rc = wait_exit(proc, master, timeout=5.0)
         assert rc == 0, f"expected exit 0, got {rc}"
         print("[OK] starship prompt + Ctrl-L in PTY")
     finally:
