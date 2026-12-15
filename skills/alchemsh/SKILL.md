@@ -48,6 +48,9 @@ The user's own configuration lives in `~/.config/alchemsh/` (`init.exs`,
   stdout. Example: `ls | lines |> Enum.take(5)`.
 - `|>` is a normal Elixir pipe. A shell command on its left is captured automatically:
   `ps aux |> cols() |> top(5, "%MEM") |> show()`.
+- `lines`/`input`/`stream` exist only in Elixir stages. Piping into a command or alias
+  (`cmd | grep x`, `cmd | myalias`) is an ordinary pipe: an external command reads stdin,
+  and a function alias receives the text as `%{stdin: text}`.
 
 **Classification** (per line):
 - **Elixir:** a line that has `|>`, starts with `def`/`fn`/`case`/`if`/`for`/..., contains
