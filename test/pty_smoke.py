@@ -2,17 +2,25 @@
 """Interactive PTY end-to-end tests for bin/alchemsh."""
 
 import fcntl
+import json
 import os
 import pty
 import select
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "bin", "alchemsh")
+
+# Record history into a throwaway file instead of the user's real
+# ~/.alchemsh_history.jsonl (HOME stays untouched so tool shims keep working).
+HISTFILE_DIR = tempfile.mkdtemp(prefix="alchemsh-pty-hist-")
+HISTFILE = os.path.join(HISTFILE_DIR, "history.jsonl")
 
 
 def set_winsize(fd, rows, cols):
@@ -43,7 +51,7 @@ def main():
     master, slave = pty.openpty()
     set_winsize(master, 24, 80)
 
-    env = dict(os.environ, ALCHEMSH_STARSHIP="0")
+    env = dict(os.environ, ALCHEMSH_STARSHIP="0", ALCHEMSH_HISTFILE=HISTFILE)
     proc = subprocess.Popen(
         [BIN, "--no-rc"],
         stdin=slave,
@@ -222,7 +230,7 @@ def test_starship():
 
     master, slave = pty.openpty()
     set_winsize(master, 24, 100)
-    env = dict(os.environ, TERM="xterm-256color")
+    env = dict(os.environ, TERM="xterm-256color", ALCHEMSH_HISTFILE=HISTFILE)
     env.pop("ALCHEMSH_STARSHIP", None)
 
     proc = subprocess.Popen(
@@ -273,5 +281,30 @@ def test_starship():
             proc.kill()
 
 
+def history_commands(path, since=0):
+    try:
+        with open(path) as f:
+            entries = [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        return []
+    return [e.get("cmd") for e in entries if e.get("ts", 0) >= since]
+
+
+def check_history_isolated(started):
+    markers = {"saved_val = 77", "echo starship_ok"}
+    recorded = set(history_commands(HISTFILE))
+    missing = markers - recorded
+    assert not missing, f"test commands missing from ALCHEMSH_HISTFILE: {missing}"
+    real = os.path.join(os.path.expanduser("~"), ".alchemsh_history.jsonl")
+    leaked = markers & set(history_commands(real, since=started))
+    assert not leaked, f"test commands leaked into {real}: {leaked}"
+    print("[OK] history isolated in ALCHEMSH_HISTFILE (real history untouched)")
+
+
 if __name__ == "__main__":
-    main()
+    started = int(time.time())
+    try:
+        main()
+        check_history_isolated(started)
+    finally:
+        shutil.rmtree(HISTFILE_DIR, ignore_errors=True)

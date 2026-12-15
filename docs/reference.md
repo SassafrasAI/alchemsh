@@ -105,6 +105,7 @@ Remote bootstrap flow:
 | `ALCHEMSH_SERVER` | *(unset)* | Unix domain socket path (`/tmp/alchemsh-<pid>.sock`) exported by `alchemsh_exec --shell` to the BEAM child. Enables terminal ownership, job control, native C pipelines, raw tty streaming, and `SIGINT` watching in `Alchemsh.Proc`. |
 | `ALCHEMSH_SHELL` | `/bin/sh` | POSIX shell executable used by `Alchemsh.Proc` when delegating commands/pipelines to `shell -c <script>`. |
 | `ALCHEMSH_CAPTURE` | *(unset)* | When set to `"1"`, `Alchemsh.Proc.stdout_tty?/0` returns `false`, disabling ANSI prompt/output styling and forcing non-TTY formatting (used by tests). |
+| `ALCHEMSH_HISTFILE` | *(unset)* | History file to read and append instead of `~/.alchemsh_history.jsonl` (like bash `HISTFILE`). `~` and relative paths resolve against `HOME`, never the cwd. When set, the legacy `~/.alchemsh_history` is not read. Useful for per-project or throwaway sessions; the PTY test suite uses it so it never writes to your real history. |
 | `ALCHEMSH_STARSHIP` | *(unset)* | When set to `"0"`, `"false"`, or `"off"` (checked in `ctx.env` then OS env), disables automatic Starship prompt integration regardless of `config.starship`. |
 | `XDG_CONFIG_HOME` | `~/.config` | Base directory for user configuration. `alchemsh` reads/writes under `$XDG_CONFIG_HOME/alchemsh` (default `~/.config/alchemsh`). |
 | `XDG_CACHE_HOME` | `~/.cache` | Base directory used by `Alchemsh.Deps.default_cache_dir/0` (`$XDG_CACHE_HOME/alchemsh/deps`, default `~/.cache/alchemsh/deps`). Note: `Alchemsh.SSH` ControlMaster sockets use `$HOME/.cache/alchemsh/ssh` unless `:cache_dir` is passed, and `bin/alchemsh` fallback helper cache uses `${HOME:-/tmp}/.cache/alchemsh/alchemsh_exec`. |
@@ -984,7 +985,7 @@ any other return value or raised exception leaves `ctx` unchanged.
 | `~/.config/alchemsh/lib/**/*.ex` | `Store` / `REPL` | Personal Elixir modules compiled on startup and hot-reloaded via `reload/0`. |
 | `~/.config/alchemsh/trusted_dirs.json` | `AutoEnv` | JSON map of canonical project dirs -> `%{"env_sha", "exs_sha", "trusted_at"}`. |
 | `~/.alchemsh.exs` | `REPL` (legacy) | Fallback startup script loaded only if `~/.config/alchemsh/init.exs` does not exist. |
-| `~/.alchemsh_history.jsonl` | `History` | Append-only JSONL history (`{"ts", "cwd", "cmd", "status", "ms"}`), last 2,000 loaded. |
+| `~/.alchemsh_history.jsonl` | `History` | Append-only JSONL history (`{"ts", "cwd", "cmd", "status", "ms"}`), last 2,000 loaded. Override with `ALCHEMSH_HISTFILE`. |
 | `~/.alchemsh_history` | `History` (legacy) | Legacy escaped line-based history read if `.jsonl` does not exist. |
 | `~/.cache/alchemsh/deps/<sha256>/` | `Deps` | Content-addressed `Mix.install` cache (`install/` + `manifest.json`; honors `$XDG_CACHE_HOME`). |
 | `~/.cache/alchemsh/ssh/cm-%C` | `SSH` | OpenSSH ControlMaster multiplexing sockets (directory mode `0o700`). |
