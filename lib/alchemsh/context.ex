@@ -48,7 +48,7 @@ defmodule Alchemsh.Context do
   Build a session from the operating system environment.
   """
   def new(opts \\ []) do
-    cwd = Keyword.get_lazy(opts, :cwd, fn -> File.cwd!() end)
+    cwd = Keyword.get_lazy(opts, :cwd, fn -> logical_cwd(System.get_env("PWD"), File.cwd!()) end)
     env = Keyword.get_lazy(opts, :env, &from_system/0)
 
     %__MODULE__{
@@ -131,8 +131,31 @@ defmodule Alchemsh.Context do
 
   def sync_cwd(%__MODULE__{} = ctx) do
     case File.cwd() do
-      {:ok, cwd} -> %{ctx | cwd: cwd}
+      {:ok, cwd} -> %{ctx | cwd: logical_cwd(ctx.cwd, cwd)}
       _ -> ctx
+    end
+  end
+
+  @doc """
+  Prefer the logical path `candidate` (for example `$PWD` or the path the user
+  `cd`-ed through) over the physical `getcwd()` result when both name the same
+  directory, like POSIX shells do. On macOS `/tmp` and `/var` are symlinks into
+  `/private`, so the physical path would otherwise leak into `cwd` and the prompt.
+  """
+  def logical_cwd(candidate, physical) when is_binary(physical) do
+    if candidate != physical and absolute?(candidate) and same_dir?(candidate, physical),
+      do: candidate,
+      else: physical
+  end
+
+  defp absolute?(path), do: is_binary(path) and Path.type(path) == :absolute
+
+  defp same_dir?(a, b) do
+    with {:ok, %File.Stat{inode: inode, major_device: dev}} <- File.stat(a),
+         {:ok, %File.Stat{inode: ^inode, major_device: ^dev}} <- File.stat(b) do
+      true
+    else
+      _ -> false
     end
   end
 
