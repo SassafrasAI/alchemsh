@@ -263,7 +263,7 @@ Exact decision trace:
 | Force shell from inside Elixir | `~x(...)`, `~o(...)`, `~p(...)`, `$[...]`, `$(...)` | `~x(git status)`, `out = $(uname -a)` |
 | Force shell via explicit path | Leading `/` or `./` | `/usr/bin/env`, `./script.sh` |
 | Force shell via leading assignment | `VAR=val cmd` | `FOO=1 env` |
-| Force Elixir call over a command of the same name | Explicit call parentheses | `lines("a\nb")`, `help()`, `cd("/tmp")` |
+| Force Elixir call over a command of the same name | Explicit call parentheses | `lines("a\nb")`, `help()`, `Alchemsh.cd("/tmp")` |
 | Force Elixir over `auto_cd` directory | Bind variable or parenthesize | `(tmp)` or `Alchemsh.cd("tmp")` |
 | Force Elixir special form (`alias`/`import`/`require`/`use`) | Pass a capitalized module alias | `alias Enum, as: E` (vs shell `alias ll ls -la`) |
 | Force Elixir bare boolean | Write bare `true` or `false` | `true` (Elixir); `true --help` or `command true` (shell) |

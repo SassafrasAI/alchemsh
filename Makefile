@@ -1,10 +1,11 @@
 PREFIX ?= $(HOME)/.local
 LIBDIR ?= $(PREFIX)/lib/alchemsh
 BINDIR ?= $(PREFIX)/bin
+SKILLDIR ?= $(HOME)/.claude/skills/alchemsh
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra
 
-.PHONY: all build helper escript test pty-test install uninstall clean
+.PHONY: all build helper escript test pty-test install uninstall install-skill uninstall-skill clean
 
 all: build
 
@@ -35,6 +36,19 @@ install: build
 	cp bin/alchemsh "$(LIBDIR)/bin/alchemsh"
 	chmod +x "$(LIBDIR)/priv/alchemsh.escript" "$(LIBDIR)/priv/alchemsh_exec" "$(LIBDIR)/bin/alchemsh"
 	ln -sf "$(LIBDIR)/bin/alchemsh" "$(BINDIR)/alchemsh"
+
+# Claude Code skill that teaches agents how to use alchemsh. References are
+# copied (symlinks dereferenced) so the installed skill is self-contained.
+install-skill:
+	rm -f "$(SKILLDIR)/SKILL.md" "$(SKILLDIR)"/references/*.md
+	mkdir -p "$(SKILLDIR)/references"
+	cp skills/alchemsh/SKILL.md "$(SKILLDIR)/SKILL.md"
+	cp -L skills/alchemsh/references/*.md "$(SKILLDIR)/references/"
+	@echo "installed Claude Code skill -> $(SKILLDIR)"
+
+uninstall-skill:
+	rm -f "$(SKILLDIR)/SKILL.md" "$(SKILLDIR)"/references/*.md
+	-rmdir "$(SKILLDIR)/references" "$(SKILLDIR)" 2>/dev/null
 
 uninstall:
 	rm -f "$(BINDIR)/alchemsh"
