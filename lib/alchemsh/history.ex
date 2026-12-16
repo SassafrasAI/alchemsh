@@ -9,12 +9,30 @@ defmodule Alchemsh.History do
 
   def max_entries, do: @max_entries
 
+  @doc """
+  History file: `$ALCHEMSH_HISTFILE` when set (like bash `HISTFILE`; `~` and
+  relative paths resolve against `$HOME`, never the cwd), else
+  `~/.alchemsh_history.jsonl`.
+  """
   def path(ctx) do
-    Path.join(Alchemsh.Which.home(ctx), ".alchemsh_history.jsonl")
+    home = Alchemsh.Which.home(ctx)
+
+    case custom_path(ctx) do
+      nil -> Path.join(home, ".alchemsh_history.jsonl")
+      "~" <> rest -> Path.expand(Path.join(home, rest))
+      file -> Path.expand(file, home)
+    end
   end
 
   def legacy_path(ctx) do
     Path.join(Alchemsh.Which.home(ctx), ".alchemsh_history")
+  end
+
+  defp custom_path(ctx) do
+    case Alchemsh.Context.get_env(ctx, "ALCHEMSH_HISTFILE") do
+      file when is_binary(file) and file != "" -> file
+      _ -> nil
+    end
   end
 
   def load(ctx) do
@@ -22,7 +40,8 @@ defmodule Alchemsh.History do
       File.regular?(path(ctx)) ->
         load_jsonl(ctx, path(ctx))
 
-      File.regular?(legacy_path(ctx)) ->
+      # a custom history file never falls back to the user's legacy file
+      is_nil(custom_path(ctx)) and File.regular?(legacy_path(ctx)) ->
         load_legacy(ctx, legacy_path(ctx))
 
       true ->

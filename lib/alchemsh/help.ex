@@ -910,7 +910,7 @@ defmodule Alchemsh.Help do
       kind: :builtin,
       category: :builtin,
       sig: "history [n | pattern]",
-      summary: "Show command history (last `n` entries, or filtered by substring). Use Ctrl-R for fuzzy search with * wildcards, Ctrl-O (cwd), and Ctrl-S (ok status).",
+      summary: "Show command history (last `n` entries, or filtered by substring). Use Ctrl-R for fuzzy search with * wildcards, Ctrl-O (cwd), and Ctrl-S (ok status). History is stored in ~/.alchemsh_history.jsonl, or in $ALCHEMSH_HISTFILE when set.",
       examples: ["history 20", "history git"],
       see_also: ["z", "keys"]
     },
